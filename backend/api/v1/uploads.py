@@ -17,6 +17,7 @@ from backend.core.config import get_settings
 from backend.core.dependencies import get_current_user
 from backend.core.permissions import PermissionChecker
 from backend.models.user import User
+from backend.utils.images import make_thumb
 
 router = APIRouter()
 
@@ -57,7 +58,7 @@ async def upload_image(
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
 ):
-    """上传进展配图（管理员 / 项目经理）。校验 JPG/PNG + ≤10MB，返回可访问 URL。"""
+    """上传进展配图（管理员 / 项目经理）。校验 JPG/PNG + ≤20MB，返回可访问 URL。"""
     if not PermissionChecker.can_manage(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无上传权限")
     # 1. 扩展名 + content-type 双校验
@@ -75,7 +76,11 @@ async def upload_image(
     # 3. uuid 文件名（防路径穿越 / 冲突），jpeg 归一为 jpg
     safe_ext = ".jpg" if ext == ".jpeg" else ext
     fname = f"{uuid.uuid4().hex}{safe_ext}"
-    (_upload_dir() / fname).write_bytes(data)
+    path = _upload_dir() / fname
+    path.write_bytes(data)
+    # 4. 顺带生成缩略图（<fname>_thumb.jpg）：时间线只显示 160-220px，
+    #    不下原图。失败不影响上传——前端会回落原图。
+    make_thumb(path)
     return {
         "url": f"/api/v1/uploads/{fname}",
         "name": file.filename or fname,

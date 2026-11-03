@@ -69,6 +69,14 @@ export interface ImageItem {
   size?: number | null
 }
 
+/* 缩略图地址：与后端 backend/utils/images.py 的命名约定一致（<name>_thumb.jpg）。
+   时间线只显示 160-220px，用缩略图（约 30-80KB）替代动辄数 MB 的原图。
+   尚未回填的历史图片没有缩略图，调用方用 onerror 回落原图即可（不会 404 挂图）。 */
+export function thumbUrl(url: string): string {
+  const base = url.split('?')[0]
+  return base.replace(/(\.[^./]+)$/, '_thumb.jpg')
+}
+
 export interface VideoItem {
   url: string          // /api/v1/uploads/<filename>
   name?: string | null

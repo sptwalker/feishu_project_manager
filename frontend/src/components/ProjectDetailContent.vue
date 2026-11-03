@@ -211,11 +211,12 @@
                       <el-icon class="attach-remove" @click="removeAttachment(draftIndex(vi), ai)"><Close /></el-icon>
                     </div>
                   </div>
-                  <!-- 图片缩略图（编辑态）：点击放大，可删除 -->
+                  <!-- 图片缩略图（编辑态）：加载缩略图，点击放大才加载原图 -->
                   <div v-if="e.images && e.images.length" class="edit-images">
                     <div v-for="(img, ii) in e.images" :key="ii" class="edit-image-item">
-                      <el-image :src="img.url" fit="cover" class="edit-thumb"
-                        :preview-src-list="e.images.map((x) => x.url)" :initial-index="ii" :preview-teleported="true" />
+                      <el-image :src="imgSrc(img.url)" fit="cover" class="edit-thumb" lazy
+                        :preview-src-list="e.images.map((x) => x.url)" :initial-index="ii" :preview-teleported="true"
+                        @error="onThumbError(img.url)" />
                       <el-icon class="img-remove" @click="removeImage(draftIndex(vi), ii)"><Close /></el-icon>
                     </div>
                   </div>
@@ -285,11 +286,12 @@
                     <a :href="att.url" target="_blank" class="attach-link" @click.stop>{{ att.title || '飞书文档' }}</a>
                   </div>
                 </div>
-                <!-- 配图（展示态）：自适应缩略图，点击放大预览 -->
+                <!-- 配图（展示态）：缩略图懒加载，点击放大预览才加载原图 -->
                 <div v-if="e.images && e.images.length" class="tl-images" @click.stop>
-                  <el-image v-for="(img, ii) in e.images" :key="ii" :src="img.url" fit="contain"
-                    class="tl-image" :preview-src-list="e.images.map((x) => x.url)" :initial-index="ii"
-                    :preview-teleported="true" />
+                  <el-image v-for="(img, ii) in e.images" :key="ii" :src="imgSrc(img.url)" fit="contain"
+                    class="tl-image" lazy
+                    :preview-src-list="e.images.map((x) => x.url)" :initial-index="ii"
+                    :preview-teleported="true" @error="onThumbError(img.url)" />
                 </div>
                 <!-- 配视频（展示态）：原生播放器 -->
                 <div v-if="e.videos && e.videos.length" class="tl-videos" @click.stop>
@@ -410,6 +412,7 @@ import type { UploadRequestOptions } from 'element-plus'
 import { EditPen, Close, Delete, Plus, Check, Link, Document, Picture, VideoCamera, StarFilled } from '@element-plus/icons-vue'
 import { projectApi, departmentApi, userApi, uploadApi } from '@/api/resources'
 import type { Project, ProjectStatus, ProjectUrgency, ProgressEntry, Department, Annotation, AnnotationReply, DocumentAttachment, ImageItem, VideoItem, OperationLog } from '@/types'
+import { thumbUrl } from '@/types'
 import {
   projectStatusLabel, projectStatusColor, urgencyColor, urgencyDisplay,
   PROJECT_STATUS_ORDER, PROGRESS_STATUSES, PENDING_STATUSES, progressStatusColor, isOverdue,
@@ -1352,6 +1355,16 @@ function beforeImageUpload(file: File): boolean {
   }
   return true
 }
+/* 缩略图地址：默认走 <name>_thumb.jpg；加载失败（历史图片尚未回填缩略图、或不支持解码）
+   时回落到原图，保证不会出现破图。回落结果缓存在 failedThumbs，避免每次渲染重试。 */
+const failedThumbs = reactive(new Set<string>())
+function imgSrc(url: string): string {
+  return failedThumbs.has(url) ? url : thumbUrl(url)
+}
+function onThumbError(url: string) {
+  if (!failedThumbs.has(url)) failedThumbs.add(url)
+}
+
 /* 自定义上传：调后端拿 URL，存入该进展条目的 images */
 async function doUploadImage(entryIndex: number, file: File) {
   const task = startUpload('image', file.name)
