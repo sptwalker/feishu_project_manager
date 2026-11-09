@@ -171,7 +171,7 @@
                     <span v-if="e.reply_to" class="feedback-tag">反馈：</span>
                     <!-- 仅本次编辑会话中新增（_isNew）的行才显示标签；已有记录即便数据上带 meeting_session 也不显示 -->
                     <span v-else-if="meeting.active && e._isNew" class="meeting-tag">周会记录：</span>
-                    <el-input v-model="e.content" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="进展内容" />
+                    <el-input v-model="e.content" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="进展内容" @focus="onEntryFocus(e)" />
                     <el-button
                       v-if="isPending(e.status) && !e.reply_to && !draftHasReply(e)"
                       text type="primary" size="small" class="feedback-btn"
@@ -182,20 +182,23 @@
                       :icon="Link"
                       @click="openAttachDialog(draftIndex(vi))"
                     >文档</el-button>
-                    <!-- 图片上传：JPG/PNG ≤10MB，自定义 http-request 上传到后端拿 URL -->
+                    <!-- 图片上传：JPG/PNG ≤20MB，可多选；自定义 http-request 上传到后端拿 URL。
+                         也支持 Ctrl+V 粘贴（监听在组件挂载时全局注册） -->
                     <el-upload
                       :show-file-list="false"
                       accept="image/jpeg,image/png"
+                      multiple
                       :before-upload="beforeImageUpload"
                       :http-request="makeUploadRequest(draftIndex(vi))"
                       class="img-upload"
                     >
                       <el-button text type="primary" size="small" class="attach-btn" :icon="Picture">图片</el-button>
                     </el-upload>
-                    <!-- 视频上传：MP4/MOV/M4V/3GP/WEBM ≤100MB -->
+                    <!-- 视频上传：MP4/MOV/M4V/3GP/WEBM ≤150MB，可多选 -->
                     <el-upload
                       :show-file-list="false"
                       accept="video/mp4,video/quicktime,video/x-m4v,video/3gpp,video/webm"
+                      multiple
                       :before-upload="beforeVideoUpload"
                       :http-request="makeVideoUploadRequest(draftIndex(vi))"
                       class="img-upload"
@@ -211,19 +214,31 @@
                       <el-icon class="attach-remove" @click="removeAttachment(draftIndex(vi), ai)"><Close /></el-icon>
                     </div>
                   </div>
-                  <!-- 图片缩略图（编辑态）：加载缩略图，点击放大才加载原图 -->
-                  <div v-if="e.images && e.images.length" class="edit-images">
-                    <div v-for="(img, ii) in e.images" :key="ii" class="edit-image-item">
+                  <!-- 图片缩略图（编辑态）：加载缩略图，点击放大才加载原图；可拖拽排序 -->
+                  <div v-if="e.images && e.images.length" class="edit-images"
+                    @dragover.prevent @drop.prevent="onDropImage(draftIndex(vi))">
+                    <div v-for="(img, ii) in e.images" :key="img.url" class="edit-image-item" draggable="true"
+                      :class="{ dragging: dragState.kind === 'image' && dragState.from === ii && dragState.entryIndex === draftIndex(vi) }"
+                      @dragstart="startDrag('image', draftIndex(vi), ii)"
+                      @dragend="endDrag"
+                      @dragenter.prevent="dragState.to = ii">
                       <el-image :src="imgSrc(img.url)" fit="cover" class="edit-thumb" lazy
                         :preview-src-list="e.images.map((x) => x.url)" :initial-index="ii" :preview-teleported="true"
                         @error="onThumbError(img.url)" />
                       <el-icon class="img-remove" @click="removeImage(draftIndex(vi), ii)"><Close /></el-icon>
                     </div>
                   </div>
-                  <!-- 视频（编辑态）：可预览播放，可删除 -->
-                  <div v-if="e.videos && e.videos.length" class="edit-videos">
-                    <div v-for="(vid, ii) in e.videos" :key="ii" class="edit-video-item">
+                  <!-- 视频（编辑态）：可预览播放，可删除；拖拽把手在左上角（原生控件会吞掉卡片上的拖拽） -->
+                  <div v-if="e.videos && e.videos.length" class="edit-videos"
+                    @dragover.prevent @drop.prevent="onDropVideo(draftIndex(vi))">
+                    <div v-for="(vid, ii) in e.videos" :key="vid.url" class="edit-video-item"
+                      :class="{ dragging: dragState.kind === 'video' && dragState.from === ii && dragState.entryIndex === draftIndex(vi) }"
+                      @dragenter.prevent="dragState.to = ii">
                       <video :src="vid.url" class="edit-vid" controls preload="metadata" />
+                      <span class="vid-grip" draggable="true" title="拖拽排序"
+                        @dragstart="startDrag('video', draftIndex(vi), ii)" @dragend="endDrag">
+                        <el-icon><Rank /></el-icon>
+                      </span>
                       <el-icon class="img-remove" @click="removeVideo(draftIndex(vi), ii)"><Close /></el-icon>
                     </div>
                   </div>
@@ -409,7 +424,7 @@ import { useMeetingReportStore } from '@/stores/meetingReport'
 import { useAuthStore } from '@/stores/auth'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
-import { EditPen, Close, Delete, Plus, Check, Link, Document, Picture, VideoCamera, StarFilled } from '@element-plus/icons-vue'
+import { EditPen, Close, Delete, Plus, Check, Link, Document, Picture, VideoCamera, StarFilled, Rank } from '@element-plus/icons-vue'
 import { projectApi, departmentApi, userApi, uploadApi } from '@/api/resources'
 import type { Project, ProjectStatus, ProjectUrgency, ProgressEntry, Department, Annotation, AnnotationReply, DocumentAttachment, ImageItem, VideoItem, OperationLog } from '@/types'
 import { thumbUrl } from '@/types'
@@ -1099,6 +1114,7 @@ async function loadDepartments() {
 
 onMounted(() => {
   document.addEventListener('click', onDocClick, true)
+  document.addEventListener('paste', onPaste)
   // 初始化本地快照：会议页等「visible 恒 true、挂载时 project 已有值」的场景下，
   // 不会触发 visible/project 的 watch，需在此主动同步一次，否则 local 为 null、内容空白
   if (props.project || props.createMode) sync()
@@ -1108,6 +1124,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick, true)
+  document.removeEventListener('paste', onPaste)
   if (ro) ro.disconnect()
 })
 
@@ -1355,6 +1372,112 @@ function beforeImageUpload(file: File): boolean {
   }
   return true
 }
+/* ---------- 粘贴上传 / 拖拽排序（编辑态）---------- */
+/* 粘贴归属：同一页面可能同时挂载多个实例（抽屉 + 会议页），
+   只有最近聚焦编辑框的那个实例处理粘贴，避免同一张图被上传两次。 */
+let pasteOwner: object | null = null
+const instanceTag = {}
+/* 粘贴目标：最近获得焦点的进展条目。截图粘贴时浏览器不触发 input focus，
+   所以用「最后一次聚焦的编辑行」承接，避免粘到错误条目。 */
+const pasteTarget = ref<ProgressEntry | null>(null)
+
+/* 聚焦某个编辑行的内容框：记录「粘到哪一条」，并把粘贴归属标记为本实例。 */
+function onEntryFocus(e: ProgressEntry) {
+  pasteTarget.value = e
+  pasteOwner = instanceTag
+}
+
+/* 多选/粘贴时保证「按选择顺序落位」：同一进展条目的上传串行执行。
+   并发上传在 7Mbps 上行下并不会更快，反而会按完成先后打乱图片顺序。 */
+const uploadChain = new Map<number, Promise<void>>()
+function enqueueUpload(entryIndex: number, run: () => Promise<void>): Promise<void> {
+  const prev = uploadChain.get(entryIndex) ?? Promise.resolve()
+  const next = prev.then(run, run).finally(() => {
+    if (uploadChain.get(entryIndex) === next) uploadChain.delete(entryIndex)
+  })
+  uploadChain.set(entryIndex, next)
+  return next
+}
+
+/* 从剪贴板 dataTransfer 提取文件：image/* 走图片上传，video/* 走视频上传。
+   pasted 的截图通常没有文件名、type 为 image/png，需补一个可读名字。 */
+function filesFromDataTransfer(dt: DataTransfer | null): File[] {
+  if (!dt) return []
+  const out: File[] = []
+  for (const item of Array.from(dt.items || [])) {
+    if (item.kind !== 'file') continue
+    const f = item.getAsFile()
+    if (!f) continue
+    const isImg = f.type.startsWith('image/')
+    const isVid = f.type.startsWith('video/')
+    if (!isImg && !isVid) continue
+    // 截图无名字时补一个，保证后续扩展名校验和文件名展示正常
+    const named = f.name && f.name !== 'image.png'
+      ? f
+      : new File([f], `paste-${Date.now()}.${isImg ? 'png' : 'mp4'}`, { type: f.type })
+    out.push(named)
+  }
+  return out
+}
+
+/* 只有「编辑态且确实挂着某个进展条目」才拦粘贴；其余情况放行，不影响正常文本粘贴。 */
+async function onPaste(ev: ClipboardEvent) {
+  if (!editingProgress.value) return
+  if (pasteOwner !== instanceTag) return    // 别的实例更近，交给它
+  const files = filesFromDataTransfer(ev.clipboardData)
+  if (!files.length) return
+  const target = pasteTarget.value
+  if (!target) {                              // 还不知道粘到哪一条：给个明确提示，别静默吞掉
+    ElMessage.warning('请先点击某条进展的内容框，再粘贴图片')
+    return
+  }
+  ev.preventDefault()
+  const entryIndex = progressDraft.value.indexOf(target)
+  if (entryIndex < 0) return
+  for (const f of files) {
+    if (f.type.startsWith('image/')) {
+      if (beforeImageUpload(f)) enqueueUpload(entryIndex, () => doUploadImage(entryIndex, f))
+    } else if (f.type.startsWith('video/')) {
+      if (beforeVideoUpload(f)) enqueueUpload(entryIndex, () => doUploadVideo(entryIndex, f))
+    }
+  }
+}
+
+/* 拖拽排序：HTML5 原生 DnD，不引入 sortablejs（已在用的 Element Plus 没带拖拽能力）。 */
+const dragState = reactive<{ kind: 'image' | 'video' | null; entryIndex: number; from: number; to: number }>({
+  kind: null, entryIndex: -1, from: -1, to: -1,
+})
+function startDrag(kind: 'image' | 'video', entryIndex: number, from: number) {
+  dragState.kind = kind
+  dragState.entryIndex = entryIndex
+  dragState.from = from
+  dragState.to = from
+}
+function endDrag() {
+  dragState.kind = null
+  dragState.entryIndex = -1
+  dragState.from = -1
+  dragState.to = -1
+}
+/* 拖过时由每个 item 的 @dragenter 更新落点（preventDefault 由模板 .prevent 修饰符负责） */
+function moveItem<T>(list: T[] | null | undefined, from: number, to: number) {
+  if (!list || from < 0 || to < 0 || from === to || from >= list.length || to >= list.length) return
+  const [item] = list.splice(from, 1)
+  list.splice(to, 0, item)
+}
+function onDropImage(entryIndex: number) {
+  if (dragState.kind === 'image' && dragState.entryIndex === entryIndex) {
+    moveItem(progressDraft.value[entryIndex].images, dragState.from, dragState.to)
+  }
+  endDrag()
+}
+function onDropVideo(entryIndex: number) {
+  if (dragState.kind === 'video' && dragState.entryIndex === entryIndex) {
+    moveItem(progressDraft.value[entryIndex].videos, dragState.from, dragState.to)
+  }
+  endDrag()
+}
+
 /* 缩略图地址：默认走 <name>_thumb.jpg；加载失败（历史图片尚未回填缩略图、或不支持解码）
    时回落到原图，保证不会出现破图。回落结果缓存在 failedThumbs，避免每次渲染重试。 */
 const failedThumbs = reactive(new Set<string>())
@@ -1380,7 +1503,7 @@ async function doUploadImage(entryIndex: number, file: File) {
 }
 /* el-upload :http-request 工厂：闭包绑定条目下标，opt 类型在此声明（模板不支持类型注解） */
 function makeUploadRequest(entryIndex: number) {
-  return (opt: UploadRequestOptions) => doUploadImage(entryIndex, opt.file)
+  return (opt: UploadRequestOptions) => enqueueUpload(entryIndex, () => doUploadImage(entryIndex, opt.file))
 }
 /* 删除某条进展的某张配图（仅从草稿移除，保存后生效；不删后端文件） */
 function removeImage(entryIndex: number, imageIndex: number) {
@@ -1414,7 +1537,7 @@ async function doUploadVideo(entryIndex: number, file: File) {
   }
 }
 function makeVideoUploadRequest(entryIndex: number) {
-  return (opt: UploadRequestOptions) => doUploadVideo(entryIndex, opt.file)
+  return (opt: UploadRequestOptions) => enqueueUpload(entryIndex, () => doUploadVideo(entryIndex, opt.file))
 }
 /* 删除某条进展的某个视频（仅从草稿移除，保存后生效；不删后端文件） */
 function removeVideo(entryIndex: number, videoIndex: number) {
@@ -1542,9 +1665,11 @@ function removeVideo(entryIndex: number, videoIndex: number) {
 .attach-btn { flex-shrink: 0; padding: 0 6px; }
 /* 图片上传按钮：el-upload 内联，与反馈/文档按钮同排 */
 .img-upload { display: inline-flex; flex-shrink: 0; }
-/* 编辑态配图缩略图 + 删除角标 */
+/* 编辑态配图缩略图 + 删除角标；draggable 支持拖拽排序 */
 .edit-images { margin-top: var(--sp-2); display: flex; flex-wrap: wrap; gap: 6px; }
-.edit-image-item { position: relative; }
+.edit-image-item { position: relative; cursor: grab; }
+.edit-image-item.dragging { opacity: 0.35; }
+.edit-image-item:active { cursor: grabbing; }
 .edit-thumb { width: 64px; height: 64px; border-radius: var(--r-sm); border: 1px solid var(--c-border); cursor: zoom-in; }
 .img-remove { position: absolute; top: -6px; right: -6px; background: var(--c-surface); border-radius: 50%;
   color: var(--c-ink-3); cursor: pointer; font-size: 15px; box-shadow: var(--shadow-sm); }
@@ -1552,9 +1677,17 @@ function removeVideo(entryIndex: number, videoIndex: number) {
 /* 展示态配图：自适应缩略，点击放大预览 */
 .tl-images { margin-top: var(--sp-2); display: flex; flex-wrap: wrap; gap: 8px; }
 .tl-image { max-width: 160px; max-height: 160px; border-radius: var(--r-sm); border: 1px solid var(--c-border); cursor: zoom-in; }
-/* 编辑态视频：小尺寸播放器 + 删除角标 */
+/* 编辑态视频：小尺寸播放器 + 删除角标；左上角拖拽把手 */
 .edit-videos { margin-top: var(--sp-2); display: flex; flex-wrap: wrap; gap: 6px; }
 .edit-video-item { position: relative; }
+.edit-video-item.dragging { opacity: 0.35; }
+.vid-grip {
+  position: absolute; top: 2px; left: 2px; z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 3px;
+  background: rgba(0, 0, 0, 0.55); color: #fff; cursor: grab; font-size: 12px;
+}
+.vid-grip:active { cursor: grabbing; }
 .edit-vid { width: 120px; max-height: 80px; border-radius: var(--r-sm); border: 1px solid var(--c-border); background: #000; }
 /* 展示态视频：原生播放器 */
 .tl-videos { margin-top: var(--sp-2); display: flex; flex-wrap: wrap; gap: 8px; }
