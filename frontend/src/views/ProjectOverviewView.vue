@@ -222,6 +222,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, View, Delete, ArrowDown, StarFilled } from '@element-plus/icons-vue'
 import { projectApi, departmentApi } from '@/api/resources'
@@ -233,6 +234,7 @@ import {
 } from '@/utils/labels'
 import ProjectDetailDrawer from '@/components/ProjectDetailDrawer.vue'
 
+const route = useRoute()
 const projects = ref<Project[]>([])
 const departments = ref<Department[]>([])
 const loading = ref(false)
@@ -569,12 +571,23 @@ async function load() {
   try {
     projects.value = await projectApi.list({ limit: 500 })
     currentRow.value = null
+    openFromQuery()
   } catch {
     ElMessage.error('加载项目失败')
   } finally {
     loading.value = false
   }
 }
+
+/* 深链：/overview?project=<id>（论坛项目卡片跳转）→ 自动打开该项目详情抽屉 */
+function openFromQuery() {
+  const id = Number(route.query.project)
+  if (!id) return
+  const p = projects.value.find((x) => x.id === id)
+  if (p) openDetail(p)
+}
+
+watch(() => route.query.project, () => openFromQuery())
 
 async function loadDepartments() {
   try {

@@ -142,6 +142,13 @@ class Settings(BaseSettings):
     DISCUSS_VIDEO_MAX_MB: int = 100       # 视频单文件上限
     DISCUSS_TOKEN_EXPIRE_DAYS: int = 30   # 外部用户登录凭证有效期（天）
 
+    # ========== 内部论坛（项目经理/管理员可写，观察者只读）==========
+    # 与旧留言区同库不同表：旧留言区已停用，数据保留，互不干扰
+    FORUM_UPLOAD_DIR: str = "backend/data/forum_uploads"   # Docker 设 /data/forum_uploads
+    FORUM_IMAGE_MAX_MB: int = 20                          # 图片单文件上限
+    FORUM_VIDEO_MAX_MB: int = 150                         # 视频单文件上限
+    FORUM_DOC_MAX_MB: int = 300                           # 文档单文件上限
+
     class Config:
         env_file = Path(__file__).parent.parent / ".env"
         case_sensitive = True

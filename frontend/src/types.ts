@@ -83,6 +83,67 @@ export interface VideoItem {
   size?: number | null
 }
 
+/* ---------- 内部论坛 ---------- */
+export interface ForumAttachment {
+  type: 'image' | 'video' | 'doc'
+  name?: string | null
+  size?: number | null
+  url: string
+  thumb_url?: string | null
+}
+
+export interface ForumProjectRef {
+  id: number
+  name: string
+  status?: string | null
+  urgency?: string | null
+  completion?: number | null
+  owner_name?: string | null
+  is_group?: boolean
+}
+
+export interface ForumTopicSummary {
+  id: number
+  board_id: number
+  title: string
+  author_id: number
+  author_name: string
+  author_role: string
+  status: 'open' | 'closed' | 'deleted'
+  pinned: boolean
+  reply_count: number
+  view_count: number
+  last_activity_at: string | null
+  created_at: string | null
+  excerpt?: string
+}
+
+export interface ForumPost {
+  id: number
+  topic_id: number
+  floor_no: number
+  author_id: number
+  author_name: string
+  author_role: string
+  content: string
+  attachments: ForumAttachment[]
+  project_refs: ForumProjectRef[]
+  quote_post_id?: number | null
+  created_at: string | null
+  updated_at: string | null
+  can_delete: boolean
+}
+
+export interface ForumTopicDetail {
+  topic: ForumTopicSummary
+  posts: ForumPost[]
+  total: number
+  page: number
+  size: number
+  can_write: boolean
+  can_moderate: boolean
+}
+
 export interface AnnotationReply {
   id: string
   author_name: string

@@ -37,6 +37,7 @@ const router = createRouter({
           props: true,
         },
         { path: 'settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
+        { path: 'discussions', name: 'discussions', component: () => import('@/views/InternalForumView.vue') },
         { path: 'sales-codes', name: 'sales-codes', component: () => import('@/views/SalesCodesView.vue') },
         // 留言讨论区内部管理页（菜单可见性由 discuss_enabled 控制；数据独立于 PM）
         { path: 'discuss-admin', name: 'discuss-admin', component: () => import('@/views/DiscussAdminView.vue') },

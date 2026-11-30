@@ -1,0 +1,201 @@
+"""内部论坛：权限矩阵 / 关闭话题 / 文件类型校验
+
+覆盖需求里最容易回归的规则：
+- 成员完全不可见；观察者只读；项目经理可写；管理员可删任意
+- 关闭话题后不能回帖但可阅读
+- 作者可关/删自己的话题，项目经理不能动别人的，管理员可以
+- 上传拒绝 html/svg/js 等可执行/可渲染类型，拒绝伪装扩展名
+"""
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.main import app
+from backend.api.deps import get_db
+from backend.core.dependencies import get_current_user
+from backend.db.base import Base
+from backend.discuss.db import DiscussBase, get_discuss_db
+from backend.forum import api as forum_api
+from backend.forum.models import ForumTopic, ForumPost  # noqa: F401  注册建表
+from backend.models.user import User, UserRole
+
+
+@pytest.fixture
+def main_db():
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(autocommit=False, autoflush=False, bind=engine)()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def forum_db():
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    DiscussBase.metadata.create_all(bind=engine)
+    db = sessionmaker(autocommit=False, autoflush=False, bind=engine)()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _mkuser(db, uid, name, role):
+    u = User(feishu_user_id=uid, name=name, role=role)
+    db.add(u)
+    db.commit()
+    db.refresh(u)
+    return u
+
+
+@pytest.fixture
+def users(main_db):
+    return {
+        "admin": _mkuser(main_db, "f_admin", "管理员", UserRole.ADMIN),
+        "pm": _mkuser(main_db, "f_pm", "项目经理", UserRole.PROJECT_MANAGER),
+        "pm2": _mkuser(main_db, "f_pm2", "另一个项目经理", UserRole.PROJECT_MANAGER),
+        "observer": _mkuser(main_db, "f_obs", "观察者", UserRole.OBSERVER),
+        "member": _mkuser(main_db, "f_mem", "成员", UserRole.MEMBER),
+    }
+
+
+def _client(main_db, forum_db, user):
+    def _main():
+        yield main_db
+
+    def _forum():
+        yield forum_db
+
+    app.dependency_overrides[get_db] = _main
+    app.dependency_overrides[get_discuss_db] = _forum
+    app.dependency_overrides[get_current_user] = lambda: user
+    return TestClient(app)
+
+
+def _create_topic(client, title="标题", content="正文"):
+    r = client.post("/api/v1/forum/topics", json={"title": title, "content": content})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_member_has_no_access(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["member"])
+    assert c.get("/api/v1/forum/topics").status_code == 403
+    assert c.post("/api/v1/forum/topics",
+                  json={"title": "x", "content": "y"}).status_code == 403
+
+
+def test_observer_can_read_but_not_write(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(pm)
+
+    obs = _client(main_db, forum_db, users["observer"])
+    assert obs.get("/api/v1/forum/topics").status_code == 200
+    assert obs.get(f"/api/v1/forum/topics/{tid}").status_code == 200
+    assert obs.post("/api/v1/forum/topics",
+                    json={"title": "x", "content": "y"}).status_code == 403
+    assert obs.post(f"/api/v1/forum/topics/{tid}/posts",
+                    json={"content": "回复"}).status_code == 403
+
+
+def test_pm_can_post_and_reply(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(c)
+    r = c.post(f"/api/v1/forum/topics/{tid}/posts", json={"content": "第一条回复"})
+    assert r.status_code == 201
+    assert r.json()["floor_no"] == 2
+
+    detail = c.get(f"/api/v1/forum/topics/{tid}").json()
+    assert detail["topic"]["reply_count"] == 1
+    assert [p["floor_no"] for p in detail["posts"]] == [1, 2]
+
+
+def test_closed_topic_readable_but_no_reply(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(c)
+    assert c.patch(f"/api/v1/forum/topics/{tid}", json={"status": "closed"}).status_code == 200
+
+    assert c.get(f"/api/v1/forum/topics/{tid}").status_code == 200
+    r = c.post(f"/api/v1/forum/topics/{tid}/posts", json={"content": "还能回吗"})
+    assert r.status_code == 400
+    assert "关闭" in r.json()["detail"]
+
+
+def test_pm_cannot_touch_others_admin_can(main_db, forum_db, users):
+    owner = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(owner)
+
+    other_pm = _client(main_db, forum_db, users["pm2"])
+    assert other_pm.patch(f"/api/v1/forum/topics/{tid}",
+                          json={"status": "closed"}).status_code == 403
+    assert other_pm.delete(f"/api/v1/forum/topics/{tid}").status_code == 403
+
+    admin = _client(main_db, forum_db, users["admin"])
+    assert admin.delete(f"/api/v1/forum/topics/{tid}").status_code == 200
+    assert admin.get(f"/api/v1/forum/topics/{tid}").status_code == 404
+
+
+def test_reply_delete_rules(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(pm)
+    pid = pm.post(f"/api/v1/forum/topics/{tid}/posts", json={"content": "回复"}).json()["id"]
+
+    other_pm = _client(main_db, forum_db, users["pm2"])
+    assert other_pm.delete(f"/api/v1/forum/posts/{pid}").status_code == 403
+
+    # dependency_overrides 是全局的：验证完他人后需重新切回作者身份
+    pm = _client(main_db, forum_db, users["pm"])
+    assert pm.delete(f"/api/v1/forum/posts/{pid}").status_code == 200
+    assert pm.get(f"/api/v1/forum/topics/{tid}").json()["topic"]["reply_count"] == 0
+
+
+def test_first_post_cannot_be_deleted_alone(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(c)
+    detail = c.get(f"/api/v1/forum/topics/{tid}").json()
+    first_id = detail["posts"][0]["id"]
+    assert c.delete(f"/api/v1/forum/posts/{first_id}").status_code == 400
+
+
+@pytest.mark.parametrize("filename", ["x.html", "x.svg", "x.js", "x.exe", "x.ps1"])
+def test_upload_blocks_dangerous_types(main_db, forum_db, users, filename):
+    c = _client(main_db, forum_db, users["pm"])
+    r = c.post("/api/v1/forum/upload",
+               files={"file": (filename, b"<html>alert(1)</html>", "text/plain")})
+    assert r.status_code == 400
+
+
+def test_upload_rejects_disguised_extension(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    # 扩展名是 pdf，内容不是 PDF
+    r = c.post("/api/v1/forum/upload",
+               files={"file": ("fake.pdf", b"<html>not a pdf</html>", "application/pdf")})
+    assert r.status_code == 400
+    assert "格式不符" in r.json()["detail"]
+
+
+def test_upload_accepts_pdf(main_db, forum_db, users, tmp_path, monkeypatch):
+    monkeypatch.setattr(forum_api, "_forum_dir", lambda: tmp_path)
+    c = _client(main_db, forum_db, users["pm"])
+    r = c.post("/api/v1/forum/upload",
+               files={"file": ("doc.pdf", b"%PDF-1.4\n%test", "application/pdf")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["type"] == "doc"
+    assert body["url"].startswith("/api/v1/forum/files/")
+
+
+def test_attachment_url_must_be_internal(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    r = c.post("/api/v1/forum/topics", json={
+        "title": "带恶意附件",
+        "content": "正文",
+        "attachments": [{"type": "image", "url": "javascript:alert(1)"}],
+    })
+    assert r.status_code == 400

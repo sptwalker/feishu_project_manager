@@ -1,4 +1,4 @@
 // 部署版本标记 —— .git/hooks/pre-commit 每次提交自动生成，请勿手改。
 // 侧栏底部展示，用于确认外网部署是否已更新到最新。
-export const APP_VERSION = '261109.1123'
-export const APP_UPDATED = '2026-11-09 11:23'
+export const APP_VERSION = '261130.1014'
+export const APP_UPDATED = '2026-11-30 10:14'

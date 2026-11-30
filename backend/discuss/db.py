@@ -45,6 +45,7 @@ def get_discuss_engine():
         _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
         # 导入模型注册到 DiscussBase 后建表（幂等）
         from backend.discuss import models  # noqa: F401
+        from backend.forum import models as forum_models  # noqa: F401
         DiscussBase.metadata.create_all(bind=_engine)
     return _engine
 

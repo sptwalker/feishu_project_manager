@@ -17,6 +17,13 @@
         <RouterLink to="/settings" class="nav-item" active-class="active" :title="collapsed ? '系统设置' : undefined">
           <el-icon><Setting /></el-icon><span>系统设置</span>
         </RouterLink>
+        <!-- 内部论坛：管理员/项目经理可写，观察者只读；成员完全看不到 -->
+        <RouterLink
+          v-if="canSeeForum"
+          to="/discussions" class="nav-item" active-class="active" :title="collapsed ? '内部论坛' : undefined"
+        >
+          <el-icon><ChatLineSquare /></el-icon><span>内部论坛</span>
+        </RouterLink>
         <RouterLink
           v-if="isAdmin && branding.data.sales_code_enabled"
           to="/sales-codes" class="nav-item" active-class="active" :title="collapsed ? '内部销售码管理' : undefined"
@@ -138,6 +145,9 @@ function toggleSidebar() {
 const userName = computed(() => auth.currentUser?.name ?? '')
 const initial = computed(() => (auth.currentUser?.name ? auth.currentUser.name.slice(0, 1) : '我'))
 const isAdmin = computed(() => auth.currentUser?.role === 'admin')
+/* 内部论坛：管理员/项目经理可写，观察者只读；成员看不到入口 */
+const canSeeForum = computed(() =>
+  ['admin', 'project_manager', 'observer'].includes(auth.currentUser?.role || ''))
 /* 有任一留言区权限才显示后台菜单（无权者进不去，与端点门控一致） */
 const hasAnyDiscussPerm = computed(() => (auth.currentUser?.discuss_perms || []).length > 0)
 

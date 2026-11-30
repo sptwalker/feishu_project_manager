@@ -14,6 +14,7 @@ from backend.api.v1 import followup as followup_api
 from backend.api.v1 import uploads as uploads_api
 from backend.api.v1 import sales_codes as sales_codes_api
 from backend.discuss import api as discuss_api
+from backend.forum import api as forum_api
 
 settings = get_settings()
 
@@ -139,6 +140,11 @@ app.include_router(
     discuss_api.router,
     prefix="/api/v1",
     tags=["discuss"]
+)
+app.include_router(
+    forum_api.router,
+    prefix="/api/v1",
+    tags=["forum"]
 )
 
 
