@@ -199,3 +199,39 @@ def test_attachment_url_must_be_internal(main_db, forum_db, users):
         "attachments": [{"type": "image", "url": "javascript:alert(1)"}],
     })
     assert r.status_code == 400
+
+
+def test_project_refs_load_from_main_db(main_db, forum_db, users):
+    """回归：项目在主库、帖子在 discuss 库。曾把 discuss session 传给项目查询，
+    导致带项目引用的帖子打开即 500（前端显示「加载话题失败」）。"""
+    from backend.models.project import Project, ProjectStatus, ProjectUrgency
+
+    proj = Project(
+        name="被引用的项目", record_date=__import__("datetime").date.today(),
+        status=ProjectStatus.IN_PROGRESS, urgency=ProjectUrgency.HIGH,
+        owner_name="张三", completion=40,
+    )
+    main_db.add(proj)
+    main_db.commit()
+    main_db.refresh(proj)
+
+    c = _client(main_db, forum_db, users["pm"])
+    r = c.post("/api/v1/forum/topics", json={
+        "title": "引用了一个项目",
+        "content": "正文",
+        "project_refs": [proj.id],
+    })
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+
+    detail = c.get(f"/api/v1/forum/topics/{tid}")
+    assert detail.status_code == 200, detail.text
+    refs = detail.json()["posts"][0]["project_refs"]
+    assert len(refs) == 1
+    assert refs[0]["id"] == proj.id
+    # 展示的是「最新状态」，不是发帖时的快照
+    assert refs[0]["name"] == "被引用的项目"
+    assert refs[0]["status"] == "in_progress"
+    assert refs[0]["completion"] == 40
+    assert refs[0]["owner_name"] == "张三"
+

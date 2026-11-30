@@ -191,10 +191,23 @@ def _clean_project_refs(db: Session, ids: list[int]) -> list[dict]:
     return [{"id": i, "name": found[i].name} for i in uniq if i in found]
 
 
-def _enrich_refs(db: Session, refs: list) -> list[dict]:
-    """补项目最新状态，供前端渲染卡片。"""
-    ids = [r.get("id") for r in (refs or []) if isinstance(r, dict) and r.get("id")]
-    projects = {p.id: p for p in db.query(Project).filter(Project.id.in_(ids)).all()} if ids else {}
+def _load_ref_projects(main_db: Session, posts: list[ForumPost]) -> dict[int, Project]:
+    """一次取出本页所有引用项目（主库），避免逐楼查询（N+1）。
+
+    注意：项目数据在主库，讨论区模型在 discuss 库——两者不能混用 session。
+    """
+    ids: list[int] = []
+    for p in posts:
+        for r in (p.project_refs or []):
+            if isinstance(r, dict) and r.get("id") and r["id"] not in ids:
+                ids.append(r["id"])
+    if not ids:
+        return {}
+    return {p.id: p for p in main_db.query(Project).filter(Project.id.in_(ids)).all()}
+
+
+def _enrich_refs(projects: dict[int, Project], refs: list) -> list[dict]:
+    """补项目最新状态，供前端渲染卡片（project 已批量加载）。"""
     out = []
     for r in refs or []:
         if not isinstance(r, dict):
@@ -233,7 +246,7 @@ def _topic_out(t: ForumTopic) -> dict:
     }
 
 
-def _post_out(db: Session, p: ForumPost, user: User) -> dict:
+def _post_out(projects: dict[int, Project], p: ForumPost, user: User) -> dict:
     return {
         "id": p.id,
         "topic_id": p.topic_id,
@@ -243,7 +256,7 @@ def _post_out(db: Session, p: ForumPost, user: User) -> dict:
         "author_role": p.author_role,
         "content": p.content,
         "attachments": _attachments_out(p.attachments),
-        "project_refs": _enrich_refs(db, p.project_refs),
+        "project_refs": _enrich_refs(projects, p.project_refs),
         "quote_post_id": p.quote_post_id,
         "created_at": _iso(p.created_at),
         "updated_at": _iso(p.updated_at),
@@ -309,6 +322,7 @@ def get_topic(
     page: int = Query(1, ge=1),
     size: int = Query(30, ge=1, le=100),
     db: Session = Depends(get_discuss_db),
+    main_db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _require_read(current_user)
@@ -320,9 +334,10 @@ def get_topic(
                                       ForumPost.status == "visible")
     total = base.count()
     posts = base.order_by(ForumPost.floor_no.asc()).offset((page - 1) * size).limit(size).all()
+    projects = _load_ref_projects(main_db, posts)
     return {
         "topic": _topic_out(t),
-        "posts": [_post_out(db, p, current_user) for p in posts],
+        "posts": [_post_out(projects, p, current_user) for p in posts],
         "total": total,
         "page": page,
         "size": size,
