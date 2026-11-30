@@ -222,7 +222,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, View, Delete, ArrowDown, StarFilled } from '@element-plus/icons-vue'
 import { projectApi, departmentApi } from '@/api/resources'
@@ -235,6 +235,7 @@ import {
 import ProjectDetailDrawer from '@/components/ProjectDetailDrawer.vue'
 
 const route = useRoute()
+const router = useRouter()
 const projects = ref<Project[]>([])
 const departments = ref<Department[]>([])
 const loading = ref(false)
@@ -579,12 +580,32 @@ async function load() {
   }
 }
 
-/* 深链：/overview?project=<id>（论坛项目卡片跳转）→ 自动打开该项目详情抽屉 */
-function openFromQuery() {
+/* 深链：/overview?project=<id>（论坛项目卡片跳转）→ 自动打开该项目详情抽屉。
+   列表里找不到时（项目被删、或超出列表上限）直接按 id 拉一次，避免点击后毫无反应。 */
+async function openFromQuery() {
   const id = Number(route.query.project)
   if (!id) return
   const p = projects.value.find((x) => x.id === id)
-  if (p) openDetail(p)
+  if (p) {
+    openDetail(p)
+    clearQuery()
+    return
+  }
+  try {
+    const one = await projectApi.get(id)
+    openDetail(one)
+  } catch {
+    ElMessage.warning('引用的项目不存在或已被删除')
+  }
+  clearQuery()
+}
+
+/* 打开后清掉 query，避免保存编辑触发 load() 时重复弹开抽屉 */
+function clearQuery() {
+  if (!route.query.project) return
+  const q = { ...route.query }
+  delete q.project
+  router.replace({ query: q })
 }
 
 watch(() => route.query.project, () => openFromQuery())
