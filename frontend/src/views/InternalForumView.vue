@@ -121,12 +121,14 @@
           </div>
 
           <div v-if="p.project_refs.length" class="if-refs">
-            <div
+            <a
               v-for="r in p.project_refs"
               :key="r.id"
               class="if-ref-card"
-              title="打开项目详情"
-              @click="openProject(r.id)"
+              :href="`/overview?project=${r.id}`"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="在新窗口打开项目详情"
             >
               <div class="if-ref-name">{{ r.name }}</div>
               <div class="if-ref-meta">
@@ -136,7 +138,7 @@
                 <span>{{ r.owner_name || '—' }}</span>
                 <span v-if="!r.is_group && r.completion != null">{{ r.completion }}%</span>
               </div>
-            </div>
+            </a>
           </div>
         </div>
       </div>
@@ -332,6 +334,7 @@ async function onReply(payload: { content: string; attachments: ForumAttachment[
     replyRef.value?.reset()
     const lastPage = Math.max(1, Math.ceil(floor_no / detailSize.value))
     await loadDetail(topicId.value, lastPage)
+    await loadTopics()          // 回复数/最后回复时间是列表字段，必须同步刷新
     ElMessage.success('已回复')
   } catch (err) {
     ElMessage.error(errDetail(err) || '回复失败')
@@ -370,6 +373,7 @@ async function deletePost(p: ForumPost) {
   try {
     await forumApi.removePost(p.id)
     if (topicId.value) await loadDetail(topicId.value, detailPage.value)
+    await loadTopics()          // 同步列表上的回复数
     ElMessage.success('回复已删除')
   } catch (err) {
     ElMessage.error(errDetail(err) || '删除失败')
@@ -383,10 +387,6 @@ async function downloadDoc(a: ForumAttachment) {
   } catch {
     ElMessage.error('下载失败')
   }
-}
-
-function openProject(id: number) {
-  router.push({ path: '/overview', query: { project: String(id) } })
 }
 
 function errDetail(err: unknown): string {
@@ -478,7 +478,8 @@ onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
 .if-doc:hover { border-color: var(--c-accent, #1a73e8); color: var(--c-accent, #1a73e8); }
 
 .if-refs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.if-ref-card { min-width: 180px; padding: 8px 10px; border: 1px solid var(--c-border);
+.if-ref-card { display: block; text-decoration: none; color: inherit;
+  min-width: 180px; padding: 8px 10px; border: 1px solid var(--c-border);
   border-left: 3px solid var(--c-accent, #1a73e8); border-radius: 6px; cursor: pointer;
   background: var(--c-surface); transition: box-shadow .15s; }
 .if-ref-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
