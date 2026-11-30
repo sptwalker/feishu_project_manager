@@ -57,7 +57,7 @@
       <span v-if="uploading" class="fc-uploading">
         上传中{{ queueTotal > 1 ? ` ${finished}/${queueTotal}` : '' }} {{ uploadingPct }}%
       </span>
-      <span class="fc-hint">支持拖拽文件到输入框 · 可直接粘贴截图 · Markdown</span>
+      <span class="fc-hint">可直接粘贴截图 · 支持 Markdown</span>
       <span class="fc-spacer" />
       <el-button type="primary" size="small" :loading="submitting" :disabled="!canSubmit" @click="submit">
         {{ submitText }}
