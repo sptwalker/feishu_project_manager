@@ -23,6 +23,7 @@
           to="/discussions" class="nav-item" active-class="active" :title="collapsed ? '内部论坛' : undefined"
         >
           <el-icon><ChatLineSquare /></el-icon><span>内部论坛</span>
+          <span v-if="unreadMentions > 0" class="nav-dot">{{ unreadMentions > 99 ? '99+' : unreadMentions }}</span>
         </RouterLink>
         <RouterLink
           v-if="isAdmin && branding.data.sales_code_enabled"
@@ -122,6 +123,7 @@ import { Document, Monitor } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useMeetingStore } from '@/stores/meeting'
 import { timerApi } from '@/api/resources'
+import { forumApi } from '@/api/forum'
 import MeetingRecordDialog from '@/components/MeetingRecordDialog.vue'
 import MeetingConfirmDialog from '@/components/MeetingConfirmDialog.vue'
 import { useBrandingStore } from '@/stores/branding'
@@ -148,6 +150,18 @@ const isAdmin = computed(() => auth.currentUser?.role === 'admin')
 /* 内部论坛：管理员/项目经理可写，观察者只读；成员看不到入口 */
 const canSeeForum = computed(() =>
   ['admin', 'project_manager', 'observer'].includes(auth.currentUser?.role || ''))
+
+/* 未读提及红点：进入论坛后由论坛页刷新，这里定时轮询兜底 */
+const unreadMentions = ref(0)
+let unreadTimer: ReturnType<typeof setInterval> | null = null
+async function loadUnreadMentions() {
+  if (!canSeeForum.value) return
+  try {
+    unreadMentions.value = (await forumApi.unreadMentions()).count
+  } catch {
+    // 静默：红点属增强功能
+  }
+}
 /* 有任一留言区权限才显示后台菜单（无权者进不去，与端点门控一致） */
 const hasAnyDiscussPerm = computed(() => (auth.currentUser?.discuss_perms || []).length > 0)
 
@@ -232,9 +246,15 @@ onMounted(async () => {
   await refreshMeetingLive()
   // 低频轮询（12s）：反映他端「开始/暂停计时」导致的进行中状态变化（仅 active 时发请求）
   liveTimer = setInterval(refreshMeetingLive, 12000)
+  // 未读提及（60s 一轮；打开论坛时会立即刷新）
+  void loadUnreadMentions()
+  unreadTimer = setInterval(loadUnreadMentions, 60000)
 })
 
-onBeforeUnmount(() => { if (liveTimer) clearInterval(liveTimer) })
+onBeforeUnmount(() => {
+  if (liveTimer) clearInterval(liveTimer)
+  if (unreadTimer) clearInterval(unreadTimer)
+})
 </script>
 
 <style scoped>
@@ -318,6 +338,17 @@ onBeforeUnmount(() => { if (liveTimer) clearInterval(liveTimer) })
 }
 .nav-item.disabled { opacity: 0.4; cursor: not-allowed; }
 .nav-item.disabled:hover { background: transparent; color: var(--c-on-dark-dim); }
+/* 内部论坛未读提及红点 */
+.nav-dot {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; background: #e5484d; color: #fff;
+  font-size: 11px; font-weight: 700; line-height: 1;
+}
+.sidebar.collapsed .nav-dot {
+  position: absolute; top: 4px; right: 4px; margin: 0;
+  min-width: 8px; height: 8px; padding: 0; font-size: 0;
+}
 
 /* 主区 */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }

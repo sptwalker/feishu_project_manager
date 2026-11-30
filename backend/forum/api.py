@@ -28,14 +28,15 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.api.deps import get_db
 from backend.core.config import get_settings
 from backend.core.dependencies import get_current_user
-from backend.forum.models import ForumTopic, ForumPost
+from backend.forum.models import ForumTopic, ForumPost, ForumMention
 from backend.models.project import Project
-from backend.models.user import User, UserRole
+from backend.models.user import User, UserRole, UserStatus
 from backend.utils.images import make_thumb
 from backend.discuss.db import get_discuss_db
 
@@ -140,6 +141,8 @@ class TopicCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=20000)
     attachments: list[AttachmentIn] = Field(default_factory=list)
     project_refs: list[int] = Field(default_factory=list)
+    mentions: list[int] = Field(default_factory=list, description="被 @ 的用户 id")
+    mention_all: bool = Field(False, description="是否 @所有人")
 
 
 class PostCreate(BaseModel):
@@ -147,6 +150,8 @@ class PostCreate(BaseModel):
     attachments: list[AttachmentIn] = Field(default_factory=list)
     project_refs: list[int] = Field(default_factory=list)
     quote_post_id: Optional[int] = None
+    mentions: list[int] = Field(default_factory=list)
+    mention_all: bool = False
 
 
 class TopicPatch(BaseModel):
@@ -189,6 +194,33 @@ def _clean_project_refs(db: Session, ids: list[int]) -> list[dict]:
         return []
     found = {p.id: p for p in db.query(Project).filter(Project.id.in_(uniq)).all()}
     return [{"id": i, "name": found[i].name} for i in uniq if i in found]
+
+
+def _mention_targets(main_db: Session, ids: list[int], mention_all: bool,
+                     exclude_id: int) -> list[int]:
+    """解析 @ 目标：显式用户 id 或 @所有人（展开为全部可见用户）。
+
+    排除作者本人——自己发的帖子不需要提醒自己。
+    """
+    q = (main_db.query(User)
+         .filter(User.role.in_(list(READ_ROLES)), User.status == UserStatus.ACTIVE))
+    if mention_all:
+        rows = q.all()
+    else:
+        wanted = []
+        for i in ids:
+            if isinstance(i, int) and i not in wanted:
+                wanted.append(i)
+        wanted = wanted[:20]
+        if not wanted:
+            return []
+        rows = q.filter(User.id.in_(wanted)).all()
+    return [u.id for u in rows if u.id != exclude_id]
+
+
+def _add_mentions(db: Session, topic_id: int, post_id: int, user_ids: list[int]) -> None:
+    for uid in user_ids:
+        db.add(ForumMention(topic_id=topic_id, post_id=post_id, user_id=uid))
 
 
 def _load_ref_projects(main_db: Session, posts: list[ForumPost]) -> dict[int, Project]:
@@ -283,6 +315,47 @@ def capabilities(current_user: User = Depends(get_current_user)):
     }
 
 
+# ---------- 提及 ----------
+@router.get("/forum/mentions/candidates")
+def mention_candidates(
+    q: str = Query("", max_length=50),
+    main_db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """@ 候选人：论坛可见范围内的在职用户。"""
+    _require_read(current_user)
+    query = (main_db.query(User)
+             .filter(User.role.in_(list(READ_ROLES)), User.status == UserStatus.ACTIVE))
+    if q.strip():
+        query = query.filter(User.name.contains(q.strip()))
+    rows = query.order_by(User.name).limit(20).all()
+    return [{"id": u.id, "name": u.name, "name_en": u.name_en,
+             "role": u.role.value} for u in rows]
+
+
+@router.get("/forum/mentions/unread")
+def unread_mentions(
+    db: Session = Depends(get_discuss_db),
+    current_user: User = Depends(get_current_user),
+):
+    """当前用户未读提及：总数 + 按话题分组（入口红点与论坛顶部统计）。"""
+    _require_read(current_user)
+    rows = (db.query(ForumMention.topic_id, func.count(ForumMention.id))
+              .filter(ForumMention.user_id == current_user.id,
+                      ForumMention.read_at.is_(None))
+              .group_by(ForumMention.topic_id).all())
+    topic_ids = [tid for tid, _ in rows]
+    titles = {}
+    if topic_ids:
+        for t in (db.query(ForumTopic)
+                    .filter(ForumTopic.id.in_(topic_ids),
+                            ForumTopic.status != "deleted").all()):
+            titles[t.id] = t.title
+    topics = [{"id": tid, "title": titles.get(tid, ""), "count": cnt}
+              for tid, cnt in rows if tid in titles]
+    return {"count": sum(t["count"] for t in topics), "topics": topics}
+
+
 # ---------- 列表 / 详情 ----------
 @router.get("/forum/topics")
 def list_topics(
@@ -308,10 +381,20 @@ def list_topics(
                     .all()):
             firsts[p.topic_id] = p.content
     items = []
+    # 每个话题的未读提及数（仅当前用户），供列表红点
+    unread_map = {}
+    if ids:
+        for tid, cnt in (db.query(ForumMention.topic_id, func.count(ForumMention.id))
+                           .filter(ForumMention.user_id == current_user.id,
+                                   ForumMention.read_at.is_(None),
+                                   ForumMention.topic_id.in_(ids))
+                           .group_by(ForumMention.topic_id).all()):
+            unread_map[tid] = cnt
     for t in rows:
         item = _topic_out(t)
         excerpt = (firsts.get(t.id) or "").strip().replace("\n", " ")
         item["excerpt"] = excerpt[:120] + ("…" if len(excerpt) > 120 else "")
+        item["unread_mentions"] = unread_map.get(t.id, 0)
         items.append(item)
     return {"items": items, "total": total, "page": page, "size": size}
 
@@ -335,9 +418,36 @@ def get_topic(
     total = base.count()
     posts = base.order_by(ForumPost.floor_no.asc()).offset((page - 1) * size).limit(size).all()
     projects = _load_ref_projects(main_db, posts)
+
+    # 当前页的未读提及：先取出来用于展示红点，再把本页标记为已读
+    unread_post_ids = set()
+    mention_rows = (db.query(ForumMention)
+                      .filter(ForumMention.topic_id == topic_id,
+                              ForumMention.user_id == current_user.id).all())
+    for m in mention_rows:
+        if m.read_at is None:
+            unread_post_ids.add(m.post_id)
+
+    out_posts = []
+    for p in posts:
+        item = _post_out(projects, p, current_user)
+        item["mention_unread"] = p.id in unread_post_ids
+        out_posts.append(item)
+
+    # 打开话题即把「本页」的提及标为已读；其他页的提及仍保留红点与计数
+    now = datetime.now()
+    page_post_ids = {p.id for p in posts}
+    touched = False
+    for m in mention_rows:
+        if m.read_at is None and m.post_id in page_post_ids:
+            m.read_at = now
+            touched = True
+    if touched:
+        db.commit()
+
     return {
         "topic": _topic_out(t),
-        "posts": [_post_out(projects, p, current_user) for p in posts],
+        "posts": out_posts,
         "total": total,
         "page": page,
         "size": size,
@@ -370,7 +480,7 @@ def create_topic(
     )
     db.add(t)
     db.flush()
-    db.add(ForumPost(
+    post = ForumPost(
         topic_id=t.id, floor_no=1,
         author_id=current_user.id, author_name=current_user.name,
         author_role=current_user.role.value,
@@ -378,7 +488,11 @@ def create_topic(
         attachments=_clean_attachments(payload.attachments),
         project_refs=_clean_project_refs(main_db, payload.project_refs),
         status="visible", created_at=now, updated_at=now,
-    ))
+    )
+    db.add(post)
+    db.flush()
+    _add_mentions(db, t.id, post.id,
+                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id))
     db.commit()
     return {"id": t.id}
 
@@ -415,6 +529,9 @@ def create_post(
         status="visible", created_at=now, updated_at=now,
     )
     db.add(p)
+    db.flush()
+    _add_mentions(db, topic_id, p.id,
+                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id))
     t.reply_count = (t.reply_count or 0) + 1
     t.last_activity_at = now
     t.updated_at = now

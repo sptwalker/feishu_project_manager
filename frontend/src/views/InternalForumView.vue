@@ -20,6 +20,13 @@
       </div>
     </header>
 
+    <!-- 未读提及统计 -->
+    <div v-if="unreadCount > 0" class="if-unread-bar" @click="jumpFirstUnread">
+      你有 <b>{{ unreadCount }}</b> 条未读提及
+      <span class="if-unread-topic" v-if="unreadTopics.length === 1">· {{ unreadTopics[0].title }}</span>
+      <span class="if-unread-topic" v-else>· 分布在 {{ unreadTopics.length }} 个话题</span>
+    </div>
+
     <div v-if="forbidden" class="if-empty">没有访问内部论坛的权限。</div>
 
     <!-- ========== 主题列表 ========== -->
@@ -33,6 +40,7 @@
       <div v-for="t in topics" :key="t.id" class="if-row if-row-item" @click="openTopic(t.id)">
         <div class="if-col-title">
           <div class="if-item-title">
+            <span v-if="t.unread_mentions" class="if-dot" :title="`${t.unread_mentions} 条未读提及`" />
             <span v-if="t.status === 'closed'" class="if-badge">已关闭</span>
             <span v-if="t.pinned" class="if-badge pin">置顶</span>
             {{ t.title }}
@@ -86,7 +94,8 @@
         <div class="if-post-main">
           <div class="if-post-bar">
             <span class="if-floor">{{ p.floor_no }} 楼</span>
-            <span v-if="p.floor_no === 1" class="if-lz">楼主</span>
+            <span v-if="p.author_id === topic?.author_id" class="if-lz">楼主</span>
+            <span v-if="p.mention_unread" class="if-dot" title="未读提及" />
             <span class="if-post-time">{{ fmt(p.created_at) }}</span>
             <span class="if-spacer" />
             <el-popconfirm v-if="p.can_delete && p.floor_no > 1" title="删除这条回复？" @confirm="deletePost(p)">
@@ -243,7 +252,29 @@ function fmt(s?: string | null): string {
 }
 
 function renderMd(src: string): string {
-  return DOMPurify.sanitize(marked.parse(src || '') as string)
+  const html = DOMPurify.sanitize(marked.parse(src || '') as string)
+  // 高亮 @提及：只处理标签之外的文本，避免破坏属性
+  return html.replace(/(<[^>]*>)|@([\p{L}\p{N}_\-]+)/gu,
+    (_whole, tag, name) => (tag ? tag : `<span class="if-mention">@${name}</span>`))
+}
+
+/* ---------- 未读提及 ---------- */
+const unreadCount = ref(0)
+const unreadTopics = ref<{ id: number; title: string; count: number }[]>([])
+
+async function loadUnread() {
+  try {
+    const d = await forumApi.unreadMentions()
+    unreadCount.value = d.count
+    unreadTopics.value = d.topics
+  } catch {
+    // 静默：红点属增强功能，失败不打断浏览
+  }
+}
+
+function jumpFirstUnread() {
+  const t = unreadTopics.value[0]
+  if (t) openTopic(t.id)
 }
 
 /* ---------- 列表 ---------- */
@@ -282,6 +313,8 @@ async function loadDetail(id: number, p = 1) {
     detailPage.value = data.page
     canWrite.value = data.can_write
     canModerate.value = data.can_moderate
+    // 打开话题会把本页提及标为已读，同步刷新顶部统计
+    void loadUnread()
   } catch {
     ElMessage.error('加载话题失败')
     closeTopic()
@@ -310,7 +343,7 @@ function openComposer() {
   composerVisible.value = true
 }
 
-async function onCreate(payload: { title: string; content: string; attachments: ForumAttachment[]; project_refs: number[] }) {
+async function onCreate(payload: { title: string; content: string; attachments: ForumAttachment[]; project_refs: number[]; mentions: number[]; mention_all: boolean }) {
   posting.value = true
   try {
     const { id } = await forumApi.createTopic(payload)
@@ -326,7 +359,7 @@ async function onCreate(payload: { title: string; content: string; attachments: 
   }
 }
 
-async function onReply(payload: { content: string; attachments: ForumAttachment[]; project_refs: number[] }) {
+async function onReply(payload: { content: string; attachments: ForumAttachment[]; project_refs: number[]; mentions: number[]; mention_all: boolean }) {
   if (!topicId.value) return
   replying.value = true
   try {
@@ -411,6 +444,7 @@ onMounted(async () => {
   } else {
     void loadTopics()
   }
+  void loadUnread()
 })
 
 onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
@@ -439,6 +473,15 @@ onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
 .if-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px;
   background: var(--c-surface-2); color: var(--c-ink-3); font-weight: 500; }
 .if-badge.pin { color: #c0392b; background: #fdecea; }
+/* 未读提及红点 */
+.if-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: #e5484d; flex-shrink: 0; }
+.if-unread-bar { margin-top: 10px; padding: 8px 12px; border-radius: 6px; cursor: pointer;
+  background: #fdecea; color: #b42318; font-size: 13px; }
+.if-unread-bar b { font-size: 15px; }
+.if-unread-topic { color: #b42318; opacity: .8; }
+.if-mention { color: #1a73e8; font-weight: 600; background: #eef3ff;
+  padding: 0 3px; border-radius: 3px; }
 .if-empty { padding: 40px; text-align: center; color: var(--c-ink-3); font-size: 14px; }
 .if-page { margin-top: 14px; justify-content: center; }
 

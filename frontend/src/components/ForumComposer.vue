@@ -16,7 +16,26 @@
       :placeholder="placeholder"
       resize="vertical"
       @paste="onPaste"
+      @input="onTextInput"
+      @keydown.esc="mentionOpen = false"
     />
+
+    <!-- @ 提及候选 -->
+    <div v-if="mentionOpen" class="fc-mention-list">
+      <div class="fc-mention-row" @mousedown.prevent="pickMentionAll">
+        <el-icon><User /></el-icon>所有人
+      </div>
+      <div
+        v-for="u in mentionResults"
+        :key="u.id"
+        class="fc-mention-row"
+        @mousedown.prevent="pickMention(u)"
+      >
+        <el-icon><User /></el-icon>{{ u.name }}
+        <span class="fc-mention-role">{{ roleLabel(u.role) }}</span>
+      </div>
+      <div v-if="!mentionResults.length" class="fc-mention-empty">无匹配用户</div>
+    </div>
 
     <!-- 已上传附件 -->
     <div v-if="attachments.length" class="fc-atts">
@@ -44,14 +63,14 @@
     </div>
 
     <div class="fc-actions">
-      <el-upload
-        :show-file-list="false"
-        multiple
-        :accept="accept"
-        :http-request="onUploadRequest"
-        class="fc-upload"
-      >
-        <el-button text size="small" :icon="Paperclip">附件</el-button>
+      <el-upload :show-file-list="false" multiple :accept="imgAccept" :http-request="onUploadRequest">
+        <el-button text size="small" :icon="Picture">图片</el-button>
+      </el-upload>
+      <el-upload :show-file-list="false" multiple :accept="vidAccept" :http-request="onUploadRequest">
+        <el-button text size="small" :icon="VideoCamera">视频</el-button>
+      </el-upload>
+      <el-upload :show-file-list="false" multiple :accept="docAccept" :http-request="onUploadRequest">
+        <el-button text size="small" :icon="Paperclip">文件</el-button>
       </el-upload>
       <el-button text size="small" :icon="Link" @click="openPicker">引用项目</el-button>
       <span v-if="uploading" class="fc-uploading">
@@ -82,8 +101,8 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
-import { Paperclip, Link, Close, Document, VideoCamera, Search } from '@element-plus/icons-vue'
-import { forumApi, videoThumb } from '@/api/forum'
+import { Paperclip, Link, Close, Document, VideoCamera, Search, Picture, User } from '@element-plus/icons-vue'
+import { forumApi, videoThumb, type MentionCandidate } from '@/api/forum'
 import type { ForumAttachment, ForumProjectRef } from '@/types'
 
 const props = withDefaults(defineProps<{
@@ -101,7 +120,10 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  submit: [payload: { title: string; content: string; attachments: ForumAttachment[]; project_refs: number[] }]
+  submit: [payload: {
+    title: string; content: string; attachments: ForumAttachment[]
+    project_refs: number[]; mentions: number[]; mention_all: boolean
+  }]
 }>()
 
 const title = ref('')
@@ -127,7 +149,9 @@ const IMG = ['.jpg', '.jpeg', '.png', '.gif', '.webp']
 const VID = ['.mp4', '.mov', '.m4v', '.3gp', '.webm']
 const DOC = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.md', '.txt', '.csv', '.zip']
 const MAX_MB: Record<string, number> = { image: 20, video: 150, doc: 300 }
-const accept = [...IMG, ...VID, ...DOC].join(',')
+const imgAccept = IMG.join(',')
+const vidAccept = VID.join(',')
+const docAccept = DOC.join(',')
 
 function kindOf(name: string): 'image' | 'video' | 'doc' | null {
   const ext = '.' + (name.split('.').pop() || '').toLowerCase()
@@ -190,6 +214,73 @@ function removeAttachment(i: number) {
   attachments.value.splice(i, 1)
 }
 
+/* ---------- @ 提及 ---------- */
+const mentionOpen = ref(false)
+const mentionResults = ref<MentionCandidate[]>([])
+const mentionIds = ref<number[]>([])
+const mentionAll = ref(false)
+let mentionQuery = ''
+let mentionAt = -1            // '@' 在文本中的下标
+let mentionTimer: ReturnType<typeof setTimeout> | null = null
+
+const roleLabel = (r: string) => ({ admin: '管理员', project_manager: '项目经理', observer: '观察者' }[r] || r)
+
+function textareaEl(): HTMLTextAreaElement | null {
+  return (textEl.value as any)?.textarea || null
+}
+
+/* 输入时检测光标前的 '@片段'（不含空白），有则弹出候选 */
+function onTextInput() {
+  const el = textareaEl()
+  if (!el) return
+  const caret = el.selectionStart ?? content.value.length
+  const before = content.value.slice(0, caret)
+  const at = before.lastIndexOf('@')
+  if (at < 0 || /\s/.test(before.slice(at + 1))) {
+    mentionOpen.value = false
+    return
+  }
+  // '@' 前必须是行首或空白，避免把邮箱当成提及
+  const prev = at > 0 ? before[at - 1] : ' '
+  if (!/\s/.test(prev)) {
+    mentionOpen.value = false
+    return
+  }
+  mentionAt = at
+  mentionQuery = before.slice(at + 1)
+  mentionOpen.value = true
+  if (mentionTimer) clearTimeout(mentionTimer)
+  mentionTimer = setTimeout(async () => {
+    try {
+      mentionResults.value = await forumApi.mentionCandidates(mentionQuery)
+    } catch {
+      mentionResults.value = []
+    }
+  }, 150)
+}
+
+/* 用选中项替换当前 '@片段' */
+function replaceMentionInserted(text: string, userId?: number) {
+  const el = textareaEl()
+  const caret = el?.selectionStart ?? content.value.length
+  content.value = content.value.slice(0, mentionAt) + text + content.value.slice(caret)
+  if (userId != null && !mentionIds.value.includes(userId)) mentionIds.value.push(userId)
+  mentionOpen.value = false
+  if (el) {
+    const pos = mentionAt + text.length
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(pos, pos) })
+  }
+}
+
+function pickMention(u: MentionCandidate) {
+  replaceMentionInserted(`@${u.name} `, u.id)
+}
+
+function pickMentionAll() {
+  mentionAll.value = true
+  replaceMentionInserted('@所有人 ')
+}
+
 /* ---------- 项目引用 ---------- */
 const pickerVisible = ref(false)
 const query = ref('')
@@ -230,6 +321,8 @@ function submit() {
     content: content.value.trim(),
     attachments: [...attachments.value],
     project_refs: refs.value.map((r) => r.id),
+    mentions: [...mentionIds.value],
+    mention_all: mentionAll.value,
   })
 }
 
@@ -238,9 +331,15 @@ function reset() {
   content.value = ''
   attachments.value = []
   refs.value = []
+  mentionIds.value = []
+  mentionAll.value = false
+  mentionOpen.value = false
 }
 
-onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+  if (mentionTimer) clearTimeout(mentionTimer)
+})
 
 defineExpose({ reset, focus: () => textEl.value?.input?.focus() })
 </script>

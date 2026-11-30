@@ -116,6 +116,7 @@ export interface ForumTopicSummary {
   last_activity_at: string | null
   created_at: string | null
   excerpt?: string
+  unread_mentions?: number
 }
 
 export interface ForumPost {
@@ -132,6 +133,7 @@ export interface ForumPost {
   created_at: string | null
   updated_at: string | null
   can_delete: boolean
+  mention_unread?: boolean
 }
 
 export interface ForumTopicDetail {

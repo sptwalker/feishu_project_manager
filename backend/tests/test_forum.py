@@ -235,3 +235,69 @@ def test_project_refs_load_from_main_db(main_db, forum_db, users):
     assert refs[0]["completion"] == 40
     assert refs[0]["owner_name"] == "张三"
 
+
+def test_mention_creates_unread_then_marked_read(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    target = users["pm2"]
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "提醒一下", "content": f"@{target.name} 请看下",
+        "mentions": [target.id],
+    })
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+
+    # 被提及者：1 条未读
+    c2 = _client(main_db, forum_db, target)
+    un = c2.get("/api/v1/forum/mentions/unread").json()
+    assert un["count"] == 1
+    assert un["topics"][0]["id"] == tid
+
+    # 列表行带未读提及数
+    row = c2.get("/api/v1/forum/topics").json()["items"][0]
+    assert row["unread_mentions"] == 1
+
+    # 打开话题：响应里标出红点，随后标记已读
+    detail = c2.get(f"/api/v1/forum/topics/{tid}")
+    assert detail.status_code == 200
+    assert detail.json()["posts"][0]["mention_unread"] is True
+    assert c2.get("/api/v1/forum/mentions/unread").json()["count"] == 0
+
+    # 作者本人不应被提醒
+    assert pm.get("/api/v1/forum/mentions/unread").json()["count"] == 0
+
+
+def test_mention_all_expands_and_excludes_author(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "全体通知", "content": "@所有人 周知", "mention_all": True,
+    })
+    assert r.status_code == 201, r.text
+
+    # 观察者与另一个项目经理都应收到；成员不在论坛范围内
+    for key in ("pm2", "observer"):
+        c = _client(main_db, forum_db, users[key])
+        assert c.get("/api/v1/forum/mentions/unread").json()["count"] == 1, key
+    # 作者自己不应收到（先切回作者身份）
+    pm = _client(main_db, forum_db, users["pm"])
+    assert pm.get("/api/v1/forum/mentions/unread").json()["count"] == 0
+
+
+def test_mentions_ignore_invalid_and_member_ids(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "非法提及", "content": "正文",
+        "mentions": [users["member"].id, 999999],
+    })
+    assert r.status_code == 201
+    # 成员与不存在的 id 都不产生未读提及
+    assert pm.get("/api/v1/forum/mentions/unread").json()["count"] == 0
+
+
+def test_mention_candidates_scope(main_db, forum_db, users):
+    c = _client(main_db, forum_db, users["pm"])
+    names = {u["name"] for u in c.get("/api/v1/forum/mentions/candidates").json()}
+    assert "项目经理" in names
+    assert "观察者" in names
+    assert "管理员" in names
+    assert "成员" not in names      # 成员不可见论坛，不能作为 @ 对象
+

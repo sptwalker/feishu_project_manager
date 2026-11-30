@@ -5,7 +5,7 @@ board_id 预留多版块：当前恒为 1，将来加版块无需迁移。
 """
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Text, DateTime, JSON, Index
+from sqlalchemy import Column, Integer, String, Text, DateTime, JSON, Index, UniqueConstraint
 
 from backend.discuss.db import DiscussBase
 
@@ -59,4 +59,25 @@ class ForumPost(DiscussBase):
 
     __table_args__ = (
         Index("ix_forum_post_topic_floor", "topic_id", "floor_no"),
+    )
+
+
+class ForumMention(DiscussBase):
+    """@提及：一行 = 一个被提及用户在一个楼层上的未读/已读状态。
+
+    @所有人 在创建楼层时展开为当时所有可见用户（管理员/项目经理/观察者）的各一行，
+    查询未读数时无需再做特判。打开话题详情即把该话题下的提及标记为已读。
+    """
+    __tablename__ = "forum_mentions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    topic_id = Column(Integer, nullable=False, index=True)
+    post_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    read_at = Column(DateTime, comment="已读时刻；NULL=未读")
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("post_id", "user_id", name="uq_forum_mention_post_user"),
+        Index("ix_forum_mention_user_read", "user_id", "read_at"),
     )

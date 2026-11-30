@@ -10,13 +10,24 @@ export interface ForumTopicPayload {
   content: string
   attachments: ForumAttachment[]
   project_refs: number[]
+  mentions: number[]
+  mention_all: boolean
 }
 
 export interface ForumPostPayload {
   content: string
   attachments: ForumAttachment[]
   project_refs: number[]
+  mentions: number[]
+  mention_all: boolean
   quote_post_id?: number | null
+}
+
+export interface MentionCandidate {
+  id: number
+  name: string
+  name_en?: string | null
+  role: string
 }
 
 /* 内部论坛：项目经理/管理员可写，观察者只读，成员接口 403 */
@@ -74,6 +85,18 @@ export const forumApi = {
   searchProjects(q: string) {
     return api.get<(ForumProjectRef & { status: string })[]>('/forum/projects', { params: { q } })
       .then((r) => r.data)
+  },
+
+  /* @ 候选人 */
+  mentionCandidates(q = '') {
+    return api.get<MentionCandidate[]>('/forum/mentions/candidates', { params: { q } })
+      .then((r) => r.data)
+  },
+
+  /* 当前用户未读提及：入口红点 + 论坛顶部统计 */
+  unreadMentions() {
+    return api.get<{ count: number; topics: { id: number; title: string; count: number }[] }>(
+      '/forum/mentions/unread').then((r) => r.data)
   },
 
   /* 文档下载：走鉴权接口取 blob（<a href> 带不了 JWT） */
