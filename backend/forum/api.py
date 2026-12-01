@@ -415,11 +415,13 @@ def get_topic(
 
     base = db.query(ForumPost).filter(ForumPost.topic_id == topic_id,
                                       ForumPost.status == "visible")
+    # 树形回复：不分页（分页会截断子树）。论坛为内部轻量场景，单话题楼层量有限；
+    # 上限 1000 兜底，避免异常话题把响应撑爆。
     total = base.count()
-    posts = base.order_by(ForumPost.floor_no.asc()).offset((page - 1) * size).limit(size).all()
+    posts = base.order_by(ForumPost.floor_no.asc()).limit(1000).all()
     projects = _load_ref_projects(main_db, posts)
 
-    # 当前页的未读提及：先取出来用于展示红点，再把本页标记为已读
+    # 未读提及：先取出来用于展示红点，再把本次展示的楼层标记为已读
     unread_post_ids = set()
     mention_rows = (db.query(ForumMention)
                       .filter(ForumMention.topic_id == topic_id,
@@ -434,7 +436,7 @@ def get_topic(
         item["mention_unread"] = p.id in unread_post_ids
         out_posts.append(item)
 
-    # 打开话题即把「本页」的提及标为已读；其他页的提及仍保留红点与计数
+    # 打开话题即把已展示楼层的提及标为已读
     now = datetime.now()
     page_post_ids = {p.id for p in posts}
     touched = False
@@ -449,8 +451,8 @@ def get_topic(
         "topic": _topic_out(t),
         "posts": out_posts,
         "total": total,
-        "page": page,
-        "size": size,
+        "page": 1,
+        "size": total,
         "can_write": current_user.role in WRITE_ROLES,
         "can_moderate": _can_moderate(current_user),
     }
@@ -517,6 +519,15 @@ def create_post(
                    .filter(ForumPost.topic_id == topic_id)
                    .order_by(ForumPost.floor_no.desc()).first())
     floor = (max_floor[0] + 1) if max_floor else 1
+
+    # 树形回复：quote_post_id 即父楼层。校验父楼层确实属于本话题且可见，
+    # 否则会被用来把节点挂到别的话题下。
+    parent_id = payload.quote_post_id
+    if parent_id is not None:
+        parent = db.query(ForumPost).filter(ForumPost.id == parent_id).first()
+        if not parent or parent.topic_id != topic_id or parent.status != "visible":
+            raise HTTPException(status_code=400, detail="回复的目标楼层不存在")
+
     now = datetime.now()
     p = ForumPost(
         topic_id=topic_id, floor_no=floor,
@@ -525,7 +536,7 @@ def create_post(
         content=content,
         attachments=_clean_attachments(payload.attachments),
         project_refs=_clean_project_refs(main_db, payload.project_refs),
-        quote_post_id=payload.quote_post_id,
+        quote_post_id=parent_id,
         status="visible", created_at=now, updated_at=now,
     )
     db.add(p)

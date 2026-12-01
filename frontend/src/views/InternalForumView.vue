@@ -85,28 +85,45 @@
         {{ topic?.author_name }} · 发表于 {{ fmt(topic?.created_at) }} · {{ topic?.view_count }} 次浏览
       </div>
 
-      <div v-for="p in posts" :key="p.id" class="if-post">
+      <div
+        v-for="node in postTree"
+        :key="node.post.id"
+        class="if-post"
+        :class="{ 'is-child': node.depth > 0 }"
+        :style="{ '--depth': node.depth }"
+      >
         <div class="if-post-side">
-          <div class="if-avatar">{{ (p.author_name || '?').slice(0, 1) }}</div>
-          <div class="if-post-author">{{ p.author_name }}</div>
-          <div class="if-role">{{ roleLabel(p.author_role) }}</div>
+          <div class="if-avatar">{{ (node.post.author_name || '?').slice(0, 1) }}</div>
+          <div class="if-post-author">{{ node.post.author_name }}</div>
+          <div class="if-role">{{ roleLabel(node.post.author_role) }}</div>
         </div>
         <div class="if-post-main">
           <div class="if-post-bar">
-            <span class="if-floor">{{ p.floor_no }} 楼</span>
-            <span v-if="p.author_id === topic?.author_id" class="if-lz">楼主</span>
-            <span v-if="p.mention_unread" class="if-dot" title="未读提及" />
-            <span class="if-post-time">{{ fmt(p.created_at) }}</span>
+            <span class="if-floor">{{ node.post.floor_no }} 楼</span>
+            <span v-if="node.post.author_id === topic?.author_id" class="if-lz">楼主</span>
+            <span v-if="node.post.mention_unread" class="if-dot" title="未读提及" />
+            <span class="if-post-time">{{ fmt(node.post.created_at) }}</span>
             <span class="if-spacer" />
-            <el-popconfirm v-if="p.can_delete && p.floor_no > 1" title="删除这条回复？" @confirm="deletePost(p)">
+            <span
+              v-if="canWrite && topic?.status !== 'closed'"
+              class="if-reply-btn"
+              @click="startReply(node.post)"
+            >回复</span>
+            <el-popconfirm v-if="node.post.can_delete && node.post.floor_no > 1" title="删除这条回复？" @confirm="deletePost(node.post)">
               <template #reference><span class="if-del">删除</span></template>
             </el-popconfirm>
           </div>
 
-          <div class="if-post-content md" v-html="renderMd(p.content)"></div>
+          <!-- 树形层级：被回复对象摘要 -->
+          <div v-if="node.parent" class="if-quote">
+            <span class="if-quote-author">{{ node.parent.author_name }}</span>
+            <span class="if-quote-text">{{ excerptOf(node.parent.content) }}</span>
+          </div>
 
-          <div v-if="p.attachments.length" class="if-atts">
-            <template v-for="a in p.attachments" :key="a.url">
+          <div class="if-post-content md" v-html="renderMd(node.post.content)"></div>
+
+          <div v-if="node.post.attachments.length" class="if-atts">
+            <template v-for="a in node.post.attachments" :key="a.url">
               <img
                 v-if="a.type === 'image'"
                 :src="a.thumb_url || a.url"
@@ -129,9 +146,9 @@
             </template>
           </div>
 
-          <div v-if="p.project_refs.length" class="if-refs">
+          <div v-if="node.post.project_refs.length" class="if-refs">
             <a
-              v-for="r in p.project_refs"
+              v-for="r in node.post.project_refs"
               :key="r.id"
               class="if-ref-card"
               :href="`/overview?project=${r.id}`"
@@ -152,22 +169,18 @@
         </div>
       </div>
 
-      <el-pagination
-        v-if="detailTotal > detailSize"
-        class="if-page"
-        layout="prev, pager, next"
-        :total="detailTotal"
-        :page-size="detailSize"
-        :current-page="detailPage"
-        @current-change="(p: number) => loadDetail(topicId!, p)"
-      />
-
-      <div v-if="canWrite" class="if-reply">
-        <div class="if-reply-title">回复话题</div>
+      <div v-if="canWrite" class="if-reply" ref="replyBox">
+        <div class="if-reply-title">
+          <template v-if="replyTo">
+            回复 <b>{{ replyTo.author_name }}</b>（{{ replyTo.floor_no }} 楼）
+            <span class="if-reply-cancel" @click="cancelReply">取消</span>
+          </template>
+          <template v-else>回复话题</template>
+        </div>
         <ForumComposer
           v-if="topic?.status !== 'closed'"
           ref="replyRef"
-          placeholder="写下你的回复…"
+          :placeholder="replyTo ? `回复 ${replyTo.author_name}…` : '写下你的回复…'"
           submit-text="回复"
           :submitting="replying"
           @submit="onReply"
@@ -196,7 +209,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search, EditPen, Document, ArrowLeft } from '@element-plus/icons-vue'
@@ -226,10 +239,58 @@ const loading = ref(false)
 const topicId = ref<number | null>(null)
 const topic = ref<ForumTopicSummary | null>(null)
 const posts = ref<ForumPost[]>([])
-const detailTotal = ref(0)
-const detailPage = ref(1)
-const detailSize = ref(30)
 const detailLoading = ref(false)
+
+/* 树形回复：把扁平的楼层按下标一次建树，再深度优先拍平成带层级的渲染序列。
+   depth 用于缩进，parent 用于显示「回复 @谁」摘要。 */
+interface PostNode { post: ForumPost; depth: number; parent: ForumPost | null }
+const postTree = computed<PostNode[]>(() => {
+  const byId = new Map<number, ForumPost>()
+  const children = new Map<number | null, ForumPost[]>()
+  for (const p of posts.value) byId.set(p.id, p)
+  for (const p of posts.value) {
+    // 父楼层已被删除时挂到根，避免整棵子树消失
+    const pid = p.quote_post_id && byId.has(p.quote_post_id) ? p.quote_post_id : null
+    if (!children.has(pid)) children.set(pid, [])
+    children.get(pid)!.push(p)
+  }
+  const out: PostNode[] = []
+  const walk = (parentId: number | null, depth: number, parent: ForumPost | null) => {
+    for (const p of children.get(parentId) ?? []) {
+      out.push({ post: p, depth, parent })
+      walk(p.id, depth + 1, p)
+    }
+  }
+  walk(null, 0, null)
+  return out
+})
+
+/* 回复目标（树形分支） */
+const replyTo = ref<ForumPost | null>(null)
+const replyBox = ref<HTMLElement | null>(null)
+
+function startReply(p: ForumPost) {
+  replyTo.value = p
+  nextTick(() => {
+    replyBox.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    replyRef.value?.focus()
+  })
+}
+function cancelReply() {
+  replyTo.value = null
+}
+
+/* 引用摘要：去掉 Markdown 记号，压成单行 */
+function excerptOf(src: string): string {
+  const plain = (src || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > 60 ? plain.slice(0, 60) + '…' : plain
+}
 
 const composerVisible = ref(false)
 const composerRef = ref<InstanceType<typeof ForumComposer> | null>(null)
@@ -303,14 +364,12 @@ function onSearchInput() {
 }
 
 /* ---------- 详情 ---------- */
-async function loadDetail(id: number, p = 1) {
+async function loadDetail(id: number) {
   detailLoading.value = true
   try {
-    const data = await forumApi.topic(id, { page: p, size: detailSize.value })
+    const data = await forumApi.topic(id)
     topic.value = data.topic
     posts.value = data.posts
-    detailTotal.value = data.total
-    detailPage.value = data.page
     canWrite.value = data.can_write
     canModerate.value = data.can_moderate
     // 打开话题会把本页提及标为已读，同步刷新顶部统计
@@ -326,7 +385,7 @@ async function loadDetail(id: number, p = 1) {
 function openTopic(id: number) {
   topicId.value = id
   router.replace({ query: { ...route.query, topic: String(id) } })
-  void loadDetail(id, 1)
+  void loadDetail(id)
 }
 
 function closeTopic() {
@@ -363,10 +422,14 @@ async function onReply(payload: { content: string; attachments: ForumAttachment[
   if (!topicId.value) return
   replying.value = true
   try {
-    const { floor_no } = await forumApi.reply(topicId.value, payload)
+    const parent = replyTo.value
+    await forumApi.reply(topicId.value, {
+      ...payload,
+      quote_post_id: parent ? parent.id : null,
+    })
     replyRef.value?.reset()
-    const lastPage = Math.max(1, Math.ceil(floor_no / detailSize.value))
-    await loadDetail(topicId.value, lastPage)
+    replyTo.value = null
+    await loadDetail(topicId.value)
     await loadTopics()          // 回复数/最后回复时间是列表字段，必须同步刷新
     ElMessage.success('已回复')
   } catch (err) {
@@ -382,7 +445,7 @@ async function toggleClosed() {
   const next = topic.value.status === 'closed' ? 'open' : 'closed'
   try {
     await forumApi.patchTopic(topic.value.id, { status: next })
-    await loadDetail(topic.value.id, detailPage.value)
+    await loadDetail(topic.value.id)
     await loadTopics()
     ElMessage.success(next === 'closed' ? '话题已关闭' : '话题已重新开放')
   } catch (err) {
@@ -405,7 +468,7 @@ async function deleteTopic() {
 async function deletePost(p: ForumPost) {
   try {
     await forumApi.removePost(p.id)
-    if (topicId.value) await loadDetail(topicId.value, detailPage.value)
+    if (topicId.value) await loadDetail(topicId.value)
     await loadTopics()          // 同步列表上的回复数
     ElMessage.success('回复已删除')
   } catch (err) {
@@ -440,7 +503,7 @@ onMounted(async () => {
   const qid = Number(route.query.topic)
   if (qid) {
     topicId.value = qid
-    void loadDetail(qid, 1)
+    void loadDetail(qid)
   } else {
     void loadTopics()
   }
@@ -466,9 +529,12 @@ onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
 .if-row-head { font-size: 12px; color: var(--c-ink-3); font-weight: 600; background: var(--c-surface-2); }
 .if-row-item { cursor: pointer; transition: background .15s; }
 .if-row-item:hover { background: var(--c-surface-2); }
-.if-item-title { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+/* grid 子项默认 min-width:auto，会随长文本撑破列宽；置 0 才能让 ellipsis 生效 */
+.if-col-title { min-width: 0; }
+.if-item-title { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 6px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .if-excerpt { font-size: 12px; color: var(--c-ink-3); margin-top: 3px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .if-col-author, .if-col-count, .if-col-time { font-size: 13px; color: var(--c-ink-2); }
 .if-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px;
   background: var(--c-surface-2); color: var(--c-ink-3); font-weight: 500; }
@@ -493,6 +559,28 @@ onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
 .if-topic-meta { font-size: 12px; color: var(--c-ink-3); margin: 6px 0 14px; }
 
 .if-post { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--c-border); }
+/* 树形层级：按 depth 缩进，并用左侧竖线标出分支 */
+.if-post.is-child {
+  margin-left: calc(var(--depth) * 26px);
+  padding-left: 14px;
+  border-left: 2px solid var(--c-border);
+  border-top: 1px dashed var(--c-border);
+}
+.if-post.is-child .if-avatar { width: 34px; height: 34px; font-size: 14px; }
+.if-post.is-child .if-post-side { width: 76px; }
+/* 被回复对象摘要 */
+.if-quote {
+  margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--c-border);
+  background: var(--c-surface-2); border-radius: 4px;
+  font-size: 12px; color: var(--c-ink-3); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.if-quote-author { color: var(--c-accent, #1a73e8); font-weight: 600; margin-right: 6px; }
+.if-reply-btn { font-size: 12px; color: var(--c-ink-3); cursor: pointer; }
+.if-reply-btn:hover { color: var(--c-accent, #1a73e8); }
+.if-reply-cancel { font-size: 12px; font-weight: 400; color: var(--c-ink-3);
+  cursor: pointer; margin-left: 8px; }
+.if-reply-cancel:hover { color: #c0392b; }
 .if-post-side { width: 92px; flex-shrink: 0; text-align: center; }
 .if-avatar { width: 46px; height: 46px; border-radius: 50%; margin: 0 auto 6px;
   display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700;

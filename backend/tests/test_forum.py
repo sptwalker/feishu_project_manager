@@ -301,3 +301,45 @@ def test_mention_candidates_scope(main_db, forum_db, users):
     assert "管理员" in names
     assert "成员" not in names      # 成员不可见论坛，不能作为 @ 对象
 
+
+def test_tree_reply_parent_is_recorded(main_db, forum_db, users):
+    """树形回复：quote_post_id 作为父楼层返回，前端据此建树。"""
+    c = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(c)
+    first = c.post(f"/api/v1/forum/topics/{tid}/posts", json={"content": "一层回复"}).json()
+    second = c.post(f"/api/v1/forum/topics/{tid}/posts", json={
+        "content": "针对一层的分支回复", "quote_post_id": first["id"],
+    }).json()
+
+    detail = c.get(f"/api/v1/forum/topics/{tid}").json()
+    by_id = {p["id"]: p for p in detail["posts"]}
+    assert by_id[first["id"]]["quote_post_id"] is None     # 挂在主题下
+    assert by_id[second["id"]]["quote_post_id"] == first["id"]  # 挂在分支下
+    assert detail["topic"]["reply_count"] == 2
+
+
+def test_tree_reply_rejects_foreign_parent(main_db, forum_db, users):
+    """不能把回复挂到别的话题的楼层下。"""
+    c = _client(main_db, forum_db, users["pm"])
+    t1 = _create_topic(c, "话题一")
+    t2 = _create_topic(c, "话题二")
+    p_other = c.post(f"/api/v1/forum/topics/{t1}/posts", json={"content": "别处的回复"}).json()
+
+    r = c.post(f"/api/v1/forum/topics/{t2}/posts", json={
+        "content": "非法挂载", "quote_post_id": p_other["id"],
+    })
+    assert r.status_code == 400
+    assert "不存在" in r.json()["detail"]
+
+
+def test_tree_reply_detail_returns_all_floors(main_db, forum_db, users):
+    """树形结构不能分页截断：详情一次返回全部楼层。"""
+    c = _client(main_db, forum_db, users["pm"])
+    tid = _create_topic(c)
+    for i in range(35):
+        c.post(f"/api/v1/forum/topics/{tid}/posts", json={"content": f"回复{i}"})
+    detail = c.get(f"/api/v1/forum/topics/{tid}").json()
+    assert len(detail["posts"]) == 36       # 正文 + 35 条回复
+    assert detail["total"] == 36
+
+
