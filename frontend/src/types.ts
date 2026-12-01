@@ -126,6 +126,7 @@ export interface ForumPost {
   author_id: number
   author_name: string
   author_role: string
+  author_avatar?: string | null
   content: string
   attachments: ForumAttachment[]
   project_refs: ForumProjectRef[]

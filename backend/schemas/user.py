@@ -11,12 +11,13 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     feishu_user_id: str = Field(..., min_length=1, max_length=100)
-    avatar_url: Optional[HttpUrl] = Field(None)
+    avatar_url: Optional[str] = Field(None, max_length=500)
+
 
 class UserInDB(UserBase):
     id: int
     feishu_user_id: str
-    avatar_url: Optional[HttpUrl]
+    avatar_url: Optional[str] = Field(None, max_length=500)
     role: UserRole
     status: UserStatus
     discuss_perms: List[str] = Field(default_factory=list, description="留言区权限键列表")

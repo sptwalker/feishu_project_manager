@@ -72,6 +72,15 @@
       <el-upload :show-file-list="false" multiple :accept="docAccept" :http-request="onUploadRequest">
         <el-button text size="small" :icon="Paperclip">文件</el-button>
       </el-upload>
+      <el-button text size="small" :icon="Link" @click="openLinkDialog">链接</el-button>
+      <el-popover v-model:visible="emojiOpen" trigger="click" :width="340" placement="top-start">
+        <template #reference>
+          <el-button text size="small" :icon="Sunny">表情</el-button>
+        </template>
+        <div class="fc-emoji-grid">
+          <span v-for="e in EMOJIS" :key="e" class="fc-emoji" @click="insertEmoji(e)">{{ e }}</span>
+        </div>
+      </el-popover>
       <el-button text size="small" :icon="Link" @click="openPicker">引用项目</el-button>
       <span v-if="uploading" class="fc-uploading">
         上传中{{ queueTotal > 1 ? ` ${finished}/${queueTotal}` : '' }} {{ uploadingPct }}%
@@ -82,6 +91,18 @@
         {{ submitText }}
       </el-button>
     </div>
+
+    <!-- 插入链接 -->
+    <el-dialog v-model="linkVisible" title="插入链接" width="460px" append-to-body>
+      <div class="fc-link-form">
+        <el-input v-model="linkText" placeholder="链接文字（可选）" maxlength="100" />
+        <el-input v-model="linkUrl" placeholder="https://..." maxlength="500" />
+      </div>
+      <template #footer>
+        <el-button @click="linkVisible = false">取消</el-button>
+        <el-button type="primary" @click="insertLink">插入</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 项目选择 -->
     <el-dialog v-model="pickerVisible" title="引用项目" width="520px" append-to-body>
@@ -101,7 +122,7 @@
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
-import { Paperclip, Link, Close, Document, VideoCamera, Search, Picture, User } from '@element-plus/icons-vue'
+import { Paperclip, Link, Close, Document, VideoCamera, Search, Picture, User, Sunny } from '@element-plus/icons-vue'
 import { forumApi, videoThumb, type MentionCandidate } from '@/api/forum'
 import type { ForumAttachment, ForumProjectRef } from '@/types'
 
@@ -281,6 +302,69 @@ function pickMentionAll() {
   replaceMentionInserted('@所有人 ')
 }
 
+/* ---------- 链接 / 表情 ---------- */
+const linkVisible = ref(false)
+const linkText = ref('')
+const linkUrl = ref('')
+const emojiOpen = ref(false)
+
+/* 常用表情（QQ 风格）。插入为 Unicode 字符，任何端都能正常显示 */
+const EMOJIS = [
+  '😀', '😁', '😂', '🤣', '😃', '😄', '😅', '😆', '😉', '😊',
+  '🙂', '😋', '😎', '😍', '😘', '😜', '🤪', '🤗', '🤔', '😐',
+  '😑', '😶', '😏', '😒', '🙄', '😬', '😌', '😔', '😪', '😴',
+  '😷', '🤒', '🤕', '🤢', '😵', '🤯', '🥳', '😕', '😟', '🙁',
+  '😮', '😲', '😳', '🥺', '😨', '😰', '😥', '😢', '😭', '😱',
+  '😖', '😣', '😞', '😓', '😩', '😫', '😤', '😡', '😠', '🤬',
+  '👍', '👎', '👌', '✌️', '🤞', '🤝', '👏', '🙌', '🙏', '💪',
+  '👀', '🤷', '🤦', '🙋', '💃', '🎉', '🎊', '❤️', '💔', '💯',
+  '🔥', '⭐', '✨', '⚡', '💥', '💦', '👍🏻', '🎁', '✅', '❌',
+  '❗', '❓', '💡', '📌', '🔔', '🎵', '📎', '📷', '💻', '☕',
+]
+
+/* 在光标处插入文本（替换选中内容），并保持光标在插入内容之后 */
+function insertAtCursor(text: string) {
+  const el = textareaEl()
+  if (!el) {
+    content.value += text
+    return
+  }
+  const start = el.selectionStart ?? content.value.length
+  const end = el.selectionEnd ?? start
+  content.value = content.value.slice(0, start) + text + content.value.slice(end)
+  const pos = start + text.length
+  requestAnimationFrame(() => { el.focus(); el.setSelectionRange(pos, pos) })
+}
+
+function insertEmoji(e: string) {
+  insertAtCursor(e)
+  emojiOpen.value = false
+}
+
+/* 打开链接框：若已选中文字，自动带入链接文字 */
+function openLinkDialog() {
+  const el = textareaEl()
+  const selected = el ? content.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0) : ''
+  linkText.value = selected.trim()
+  linkUrl.value = 'https://'
+  linkVisible.value = true
+}
+
+function insertLink() {
+  const url = linkUrl.value.trim()
+  if (!url || url === 'https://') {
+    ElMessage.warning('请输入链接地址')
+    return
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    ElMessage.warning('链接需以 http:// 或 https:// 开头')
+    return
+  }
+  const label = linkText.value.trim() || url
+  insertAtCursor(`[${label}](${url})`)
+  linkVisible.value = false
+}
+
 /* ---------- 项目引用 ---------- */
 const pickerVisible = ref(false)
 const query = ref('')
@@ -381,4 +465,13 @@ defineExpose({ reset, focus: () => textEl.value?.input?.focus() })
 .fc-pick-name { font-size: 14px; }
 .fc-pick-sub { font-size: 12px; color: var(--c-ink-3); }
 .fc-pick-empty { padding: 20px; text-align: center; color: var(--c-ink-3); font-size: 13px; }
+
+/* 表情面板 */
+.fc-emoji-grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; }
+.fc-emoji { font-size: 20px; line-height: 30px; text-align: center; cursor: pointer;
+  border-radius: 4px; user-select: none; }
+.fc-emoji:hover { background: var(--c-surface-2); }
+
+/* 链接表单 */
+.fc-link-form { display: flex; flex-direction: column; gap: 10px; }
 </style>

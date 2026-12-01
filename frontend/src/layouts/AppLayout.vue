@@ -169,7 +169,9 @@ function onCommand(cmd: string) {
   if (cmd === 'logout') {
     auth.logout()
     router.replace({ name: 'login' })
-  } else if (cmd === 'settings' || cmd === 'profile') {
+  } else if (cmd === 'profile') {
+    router.push({ name: 'settings', query: { tab: 'profile' } })
+  } else if (cmd === 'settings') {
     router.push({ name: 'settings' })
   }
 }

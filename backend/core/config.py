@@ -149,6 +149,11 @@ class Settings(BaseSettings):
     FORUM_VIDEO_MAX_MB: int = 150                         # 视频单文件上限
     FORUM_DOC_MAX_MB: int = 300                           # 文档单文件上限
 
+    # ========== 用户自定义头像 ==========
+    AVATAR_UPLOAD_DIR: str = "backend/data/avatars"       # Docker 设 /data/avatars
+    AVATAR_MAX_MB: int = 2                                # 头像单文件上限
+    AVATAR_SIZE: int = 200                                # 统一裁剪为 N×N 像素
+
     class Config:
         env_file = Path(__file__).parent.parent / ".env"
         case_sensitive = True

@@ -278,7 +278,9 @@ def _topic_out(t: ForumTopic) -> dict:
     }
 
 
-def _post_out(projects: dict[int, Project], p: ForumPost, user: User) -> dict:
+def _post_out(projects: dict[int, Project], p: ForumPost, user: User,
+              avatars: dict[int, str] | None = None) -> dict:
+    avatars = avatars or {}
     return {
         "id": p.id,
         "topic_id": p.topic_id,
@@ -286,6 +288,7 @@ def _post_out(projects: dict[int, Project], p: ForumPost, user: User) -> dict:
         "author_id": p.author_id,
         "author_name": p.author_name,
         "author_role": p.author_role,
+        "author_avatar": avatars.get(p.author_id),
         "content": p.content,
         "attachments": _attachments_out(p.attachments),
         "project_refs": _enrich_refs(projects, p.project_refs),
@@ -430,9 +433,16 @@ def get_topic(
         if m.read_at is None:
             unread_post_ids.add(m.post_id)
 
+    # 作者头像（主库）：一次取出，避免逐楼查询
+    author_ids = {p.author_id for p in posts}
+    avatars = {}
+    if author_ids:
+        avatars = {u.id: u.avatar_url for u in
+                   main_db.query(User).filter(User.id.in_(author_ids)).all() if u.avatar_url}
+
     out_posts = []
     for p in posts:
-        item = _post_out(projects, p, current_user)
+        item = _post_out(projects, p, current_user, avatars)
         item["mention_unread"] = p.id in unread_post_ids
         out_posts.append(item)
 

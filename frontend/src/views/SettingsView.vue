@@ -5,6 +5,9 @@
     </div>
 
     <el-tabs v-model="activeTab" class="settings-tabs">
+      <el-tab-pane label="个人信息" name="profile">
+        <ProfileSettings />
+      </el-tab-pane>
       <el-tab-pane label="用户管理" name="users">
         <UserManagement />
       </el-tab-pane>
@@ -37,6 +40,8 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useRoute } from 'vue-router'
+import ProfileSettings from '@/components/ProfileSettings.vue'
 import UserManagement from '@/components/UserManagement.vue'
 import DepartmentManagement from '@/components/DepartmentManagement.vue'
 import MeetingSettings from '@/components/MeetingSettings.vue'
@@ -45,7 +50,9 @@ import BrandingSettings from '@/components/BrandingSettings.vue'
 import OtherSettings from '@/components/OtherSettings.vue'
 import SystemLog from '@/components/SystemLog.vue'
 
-const activeTab = ref('users')
+const route = useRoute()
+/* 侧栏「个人信息」入口带 ?tab=profile 跳到本页对应标签 */
+const activeTab = ref(String(route.query.tab || 'users'))
 </script>
 
 <style scoped>

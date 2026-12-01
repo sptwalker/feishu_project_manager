@@ -93,7 +93,13 @@
         :style="{ '--depth': node.depth }"
       >
         <div class="if-post-side">
-          <div class="if-avatar">{{ (node.post.author_name || '?').slice(0, 1) }}</div>
+          <img
+            v-if="node.post.author_avatar"
+            :src="node.post.author_avatar"
+            class="if-avatar if-avatar-img"
+            alt=""
+          />
+          <div v-else class="if-avatar">{{ (node.post.author_name || '?').slice(0, 1) }}</div>
           <div class="if-post-author">{{ node.post.author_name }}</div>
           <div class="if-role">{{ roleLabel(node.post.author_role) }}</div>
         </div>
@@ -194,7 +200,7 @@
       <ForumComposer
         ref="composerRef"
         show-title
-        :rows="6"
+        :rows="12"
         placeholder="正文（支持 Markdown）"
         submit-text="发布"
         :submitting="posting"
@@ -585,6 +591,7 @@ onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
 .if-avatar { width: 46px; height: 46px; border-radius: 50%; margin: 0 auto 6px;
   display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700;
   background: var(--c-accent-soft, #eef3ff); color: var(--c-accent, #1a73e8); }
+.if-avatar-img { object-fit: cover; display: block; background: var(--c-surface-2); }
 .if-post-author { font-size: 13px; font-weight: 600; }
 .if-role { font-size: 11px; color: var(--c-ink-3); margin-top: 2px; }
 .if-post-main { flex: 1; min-width: 0; }
