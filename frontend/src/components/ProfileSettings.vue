@@ -7,7 +7,7 @@
         <div v-if="uploading" class="pf-uploading">上传中…</div>
         <el-upload
           :show-file-list="false"
-          accept="image/jpeg,image/gif,image/bmp"
+          accept="image/jpeg,image/png,image/gif,image/bmp"
           :before-upload="beforeUpload"
           :http-request="doUpload"
           class="pf-slot"
@@ -19,7 +19,7 @@
         <div class="pf-name">{{ user?.name || '—' }}</div>
         <div class="pf-meta">{{ roleLabel }}<span v-if="user?.department"> · {{ user.department }}</span></div>
         <div class="pf-tip">
-          支持 JPG / GIF / BMP，不超过 {{ maxMB }}MB。JPG/BMP 会自动居中裁剪为
+          支持 JPG / PNG / GIF / BMP，不超过 {{ maxMB }}MB。JPG/PNG/BMP 会自动居中裁剪为
           {{ size }}×{{ size }} 像素；GIF 保留动画（边长不超过 {{ size * 2 }} 像素）。
         </div>
       </div>
@@ -57,8 +57,8 @@ const roleLabel = computed(() => {
 
 function beforeUpload(file: File): boolean {
   const ext = '.' + (file.name.split('.').pop() || '').toLowerCase()
-  if (!['.jpg', '.jpeg', '.gif', '.bmp'].includes(ext)) {
-    ElMessage.error('仅支持 JPG / GIF / BMP 格式头像')
+  if (![".jpg", ".jpeg", ".png", ".gif", ".bmp"].includes(ext)) {
+    ElMessage.error('仅支持 JPG / PNG / GIF / BMP 格式头像')
     return false
   }
   if (file.size > maxMB * 1024 * 1024) {

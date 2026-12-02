@@ -61,10 +61,24 @@ def _img_bytes(fmt: str, size=(800, 400), animated: bool = False) -> bytes:
 
 
 def test_rejects_disallowed_types(client):
-    for name in ("a.png", "a.svg", "a.js", "a.pdf"):
+    for name in ("a.svg", "a.js", "a.pdf", "a.webp"):
         r = client.post("/api/v1/users/me/avatar",
                         files={"file": (name, b"xx", "image/png")})
         assert r.status_code == 400, name
+
+
+def test_png_is_accepted_and_cropped(client, tmp_path):
+    """PNG 走与 JPG 相同的居中裁剪路径（输出统一为 JPEG，透明底铺白）。"""
+    buf = io.BytesIO()
+    Image.new("RGBA", (600, 300), (0, 0, 0, 0)).save(buf, "PNG")
+    r = client.post("/api/v1/users/me/avatar",
+                    files={"file": ("a.png", buf.getvalue(), "image/png")})
+    assert r.status_code == 200, r.text
+    fname = r.json()["avatar_url"].rsplit("/", 1)[-1]
+    with Image.open(tmp_path / fname) as im:
+        assert im.size == (200, 200)
+        assert im.format == "JPEG"
+        assert im.getpixel((10, 10)) == (255, 255, 255)   # 透明区域铺白
 
 
 def test_rejects_fake_content(client):

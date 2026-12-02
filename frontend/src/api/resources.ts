@@ -109,7 +109,7 @@ export const userApi = {
   setStatus(id: number, status: string) {
     return api.patch<User>(`/users/${id}/status`, { status }).then((r) => r.data)
   },
-  /* 个人头像：JPG/GIF/BMP，后端裁剪为 200×200（GIF 保留动画） */
+  /* 个人头像：JPG/PNG/GIF/BMP，后端裁剪为 200×200（GIF 保留动画） */
   uploadAvatar(file: File) {
     const form = new FormData()
     form.append('file', file)

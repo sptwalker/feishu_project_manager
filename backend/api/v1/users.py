@@ -24,10 +24,11 @@ from backend.services.user_service import UserService
 
 router = APIRouter()
 
-# 头像允许的格式：jpg / gif / bmp（gif 保留动画，bmp 转 PNG）
-_AVATAR_EXT = {".jpg", ".jpeg", ".gif", ".bmp"}
+# 头像允许的格式：jpg / png / gif / bmp（gif 保留动画；其余裁剪为方形 JPEG）
+_AVATAR_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp"}
 _AVATAR_MAGIC = {
     ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
     ".gif": (b"GIF87a", b"GIF89a"),
     ".bmp": (b"BM",),
 }
@@ -80,11 +81,11 @@ async def upload_avatar(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """上传个人头像（jpg/gif/bmp，≤2MB）。jpg/bmp 自动居中裁剪为 200×200。"""
+    """上传个人头像（jpg/png/gif/bmp，≤2MB）。非 GIF 自动居中裁剪为 200×200。"""
     s = get_settings()
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in _AVATAR_EXT:
-        raise HTTPException(status_code=400, detail="仅支持 JPG / GIF / BMP 格式头像")
+        raise HTTPException(status_code=400, detail="仅支持 JPG / PNG / GIF / BMP 格式头像")
 
     data = await file.read()
     if not data:
