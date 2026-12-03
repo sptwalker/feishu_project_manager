@@ -302,6 +302,63 @@ def test_mention_candidates_scope(main_db, forum_db, users):
     assert "成员" not in names      # 成员不可见论坛，不能作为 @ 对象
 
 
+def test_mention_from_typed_text(main_db, forum_db, users):
+    """正文里手打的 @姓名 也应产生提及（不依赖前端下拉选中）。"""
+    pm = _client(main_db, forum_db, users["pm"])
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "手打提及", "content": f"麻烦 @{users['pm2'].name} 看一下",
+        # 注意：不传 mentions
+    })
+    assert r.status_code == 201, r.text
+
+    c2 = _client(main_db, forum_db, users["pm2"])
+    assert c2.get("/api/v1/forum/mentions/unread").json()["count"] == 1
+
+
+def test_mention_all_in_typed_text(main_db, forum_db, users):
+    """正文包含 @所有人 时，即使前端未标记 mention_all 也展开。"""
+    pm = _client(main_db, forum_db, users["pm"])
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "手打全体", "content": "@所有人 周知一下",
+    })
+    assert r.status_code == 201, r.text
+
+    c2 = _client(main_db, forum_db, users["observer"])
+    assert c2.get("/api/v1/forum/mentions/unread").json()["count"] == 1
+
+
+def test_typed_mention_of_unknown_name_is_ignored(main_db, forum_db, users):
+    pm = _client(main_db, forum_db, users["pm"])
+    r = pm.post("/api/v1/forum/topics", json={
+        "title": "不存在的名字", "content": "@根本不存在的人 你好",
+    })
+    assert r.status_code == 201
+    # 不应产生任何提及（也不能因此报错）
+    assert pm.get("/api/v1/forum/mentions/unread").json()["count"] == 0
+
+
+def test_project_search_returns_all_projects(main_db, forum_db, users):
+    """项目选择框曾只返回 20 条，导致选项不全。"""
+    from datetime import date
+    from backend.models.project import Project, ProjectStatus, ProjectUrgency
+
+    for i in range(30):
+        main_db.add(Project(
+            name=f"项目{i:02d}", record_date=date.today(),
+            status=ProjectStatus.IN_PROGRESS, urgency=ProjectUrgency.MEDIUM,
+        ))
+    main_db.commit()
+
+    c = _client(main_db, forum_db, users["pm"])
+    got = c.get("/api/v1/forum/projects").json()
+    assert len(got) == 30
+
+    # 关键词搜索同样不受 20 条限制
+    hit = c.get("/api/v1/forum/projects", params={"q": "项目0"}).json()
+    assert len(hit) == 10        # 项目00..项目09
+
+
+
 def test_tree_reply_parent_is_recorded(main_db, forum_db, users):
     """树形回复：quote_post_id 作为父楼层返回，前端据此建树。"""
     c = _client(main_db, forum_db, users["pm"])

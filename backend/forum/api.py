@@ -20,6 +20,7 @@
 - GET  /forum/projects                项目搜索（引用卡片）
 """
 import os
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -197,25 +198,45 @@ def _clean_project_refs(db: Session, ids: list[int]) -> list[dict]:
 
 
 def _mention_targets(main_db: Session, ids: list[int], mention_all: bool,
-                     exclude_id: int) -> list[int]:
-    """解析 @ 目标：显式用户 id 或 @所有人（展开为全部可见用户）。
+                     exclude_id: int, content: str = "") -> list[int]:
+    """解析 @ 目标。
+
+    来源有两处，合并去重：
+    1. 前端显式传来的用户 id（下拉选中）
+    2. 正文里的 @姓名（手打同样生效）——按姓名精确匹配可见且启用的用户
+    3. 正文含 @所有人 时展开为全部可见用户
 
     排除作者本人——自己发的帖子不需要提醒自己。
     """
     q = (main_db.query(User)
          .filter(User.role.in_(list(READ_ROLES)), User.status == UserStatus.ACTIVE))
-    if mention_all:
+
+    if mention_all or "@所有人" in (content or ""):
         rows = q.all()
-    else:
-        wanted = []
-        for i in ids:
-            if isinstance(i, int) and i not in wanted:
-                wanted.append(i)
-        wanted = wanted[:20]
-        if not wanted:
-            return []
-        rows = q.filter(User.id.in_(wanted)).all()
-    return [u.id for u in rows if u.id != exclude_id]
+        return [u.id for u in rows if u.id != exclude_id]
+
+    wanted = []
+    for i in ids:
+        if isinstance(i, int) and i not in wanted:
+            wanted.append(i)
+    if wanted:
+        for u in q.filter(User.id.in_(wanted[:20])).all():
+            if u.id not in wanted:
+                wanted.append(u.id)
+
+    # 正文里手打的 @姓名（允许中英文、数字、下划线、连字符）
+    names = {m for m in re.findall(r"@([\w\-一-鿿]+)", content or "")}
+    names.discard("所有人")
+    if names:
+        for u in q.filter(User.name.in_(list(names)[:50])).all():
+            if u.id not in wanted:
+                wanted.append(u.id)
+
+    # 只保留有效用户（防止传入不存在/无权限的 id）
+    if not wanted:
+        return []
+    valid = {u.id for u in q.filter(User.id.in_(wanted)).all()}
+    return [i for i in wanted if i in valid and i != exclude_id]
 
 
 def _add_mentions(db: Session, topic_id: int, post_id: int, user_ids: list[int]) -> None:
@@ -504,7 +525,7 @@ def create_topic(
     db.add(post)
     db.flush()
     _add_mentions(db, t.id, post.id,
-                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id))
+                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id, content))
     db.commit()
     return {"id": t.id}
 
@@ -552,7 +573,7 @@ def create_post(
     db.add(p)
     db.flush()
     _add_mentions(db, topic_id, p.id,
-                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id))
+                  _mention_targets(main_db, payload.mentions, payload.mention_all, current_user.id, content))
     t.reply_count = (t.reply_count or 0) + 1
     t.last_activity_at = now
     t.updated_at = now
@@ -757,6 +778,7 @@ def download_file(
 @router.get("/forum/projects")
 def search_projects(
     q: str = Query("", max_length=100),
+    limit: int = Query(500, ge=1, le=2000),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -764,7 +786,7 @@ def search_projects(
     query = db.query(Project)
     if q.strip():
         query = query.filter(Project.name.contains(q.strip()))
-    rows = query.order_by(Project.ceo_focus.desc(), Project.id.desc()).limit(20).all()
+    rows = query.order_by(Project.ceo_focus.desc(), Project.id.desc()).limit(limit).all()
     return [{
         "id": p.id, "name": p.name,
         "status": p.status.value, "urgency": p.urgency.value,

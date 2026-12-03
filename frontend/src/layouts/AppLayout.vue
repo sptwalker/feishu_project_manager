@@ -151,7 +151,7 @@ const isAdmin = computed(() => auth.currentUser?.role === 'admin')
 const canSeeForum = computed(() =>
   ['admin', 'project_manager', 'observer'].includes(auth.currentUser?.role || ''))
 
-/* 未读提及红点：进入论坛后由论坛页刷新，这里定时轮询兜底 */
+/* 未读提及红点：定时轮询 + 回到页面时立即刷新 */
 const unreadMentions = ref(0)
 let unreadTimer: ReturnType<typeof setInterval> | null = null
 async function loadUnreadMentions() {
@@ -161,6 +161,11 @@ async function loadUnreadMentions() {
   } catch {
     // 静默：红点属增强功能
   }
+}
+/* 切回标签页/窗口时立刻拉一次——后台标签的定时器会被浏览器节流，
+   只靠轮询会让红点延迟很久才出现 */
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') void loadUnreadMentions()
 }
 /* 有任一留言区权限才显示后台菜单（无权者进不去，与端点门控一致） */
 const hasAnyDiscussPerm = computed(() => (auth.currentUser?.discuss_perms || []).length > 0)
@@ -248,14 +253,18 @@ onMounted(async () => {
   await refreshMeetingLive()
   // 低频轮询（12s）：反映他端「开始/暂停计时」导致的进行中状态变化（仅 active 时发请求）
   liveTimer = setInterval(refreshMeetingLive, 12000)
-  // 未读提及（60s 一轮；打开论坛时会立即刷新）
+  // 未读提及（30s 一轮；打开论坛或切回标签页时立即刷新）
   void loadUnreadMentions()
-  unreadTimer = setInterval(loadUnreadMentions, 60000)
+  unreadTimer = setInterval(loadUnreadMentions, 30000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', loadUnreadMentions)
 })
 
 onBeforeUnmount(() => {
   if (liveTimer) clearInterval(liveTimer)
   if (unreadTimer) clearInterval(unreadTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', loadUnreadMentions)
 })
 </script>
 

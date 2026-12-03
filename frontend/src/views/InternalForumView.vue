@@ -328,6 +328,7 @@ function renderMd(src: string): string {
 /* ---------- 未读提及 ---------- */
 const unreadCount = ref(0)
 const unreadTopics = ref<{ id: number; title: string; count: number }[]>([])
+let unreadTimer: ReturnType<typeof setInterval> | null = null
 
 async function loadUnread() {
   try {
@@ -514,9 +515,20 @@ onMounted(async () => {
     void loadTopics()
   }
   void loadUnread()
+  // 停留在论坛页时也能及时看到新提及（30s；切回页面时立即刷新）
+  unreadTimer = setInterval(loadUnread, 30000)
+  document.addEventListener('visibilitychange', onVisible)
 })
 
-onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer) })
+function onVisible() {
+  if (document.visibilityState === 'visible') void loadUnread()
+}
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+  if (unreadTimer) clearInterval(unreadTimer)
+  document.removeEventListener('visibilitychange', onVisible)
+})
 </script>
 
 <style scoped>
